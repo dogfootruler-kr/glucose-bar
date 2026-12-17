@@ -37,6 +37,9 @@ summaries use the provider set under "ai" in config.json (see ai.py): Claude thr
 subscription login by default, or the Gemini API or any OpenAI-compatible API (Groq, Ollama, ...).
 """
 import base64
+import bisect
+import contextlib
+import gzip
 import hashlib
 import json
 import math
@@ -94,8 +97,17 @@ def load_config():
 
 # --- storage -----------------------------------------------------------------
 
-def db():
-    conn = sqlite3.connect(DB_PATH, timeout=10)
+# One connection is kept open and shared (connecting and checking the schema costs more than most queries).
+# db_lock also guards `recent` and events_version.
+db_lock = threading.RLock()
+shared = {"path": None, "conn": None, "version": None}
+RECENT_DAYS = 32          # readings kept in memory: the 30 days the fits and journals look back, and a margin
+recent = {"since": None, "rows": []}   # [(ts, mgdl)] from `since` on, sorted; since None: not loaded
+
+
+def connect():
+    """Opens DB_PATH, creating or upgrading its tables."""
+    conn = sqlite3.connect(DB_PATH, timeout=10, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE IF NOT EXISTS readings (ts INTEGER PRIMARY KEY, mgdl INTEGER NOT NULL, trend INTEGER)")
     conn.execute("""CREATE TABLE IF NOT EXISTS events (
@@ -109,19 +121,84 @@ def db():
     conn.execute("""CREATE TABLE IF NOT EXISTS summaries (
         id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL,
         period_start INTEGER NOT NULL, period_end INTEGER NOT NULL, text TEXT NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS events_ts ON events (ts)")
+    conn.commit()
     return conn
+
+
+def close_db():
+    """Closes the shared connection and forgets what was read through it."""
+    with db_lock:
+        if shared["conn"]:
+            shared["conn"].close()
+        shared.update(path=None, conn=None, version=None)
+        forget_cached()
+
+
+def forget_cached():
+    global events_version
+    recent.update(since=None, rows=[])
+    events_version += 1
+
+
+@contextlib.contextmanager
+def db():
+    """The shared connection, for one transaction: committed at the end, rolled back on an error."""
+    with db_lock:
+        if shared["path"] != DB_PATH:
+            close_db()
+            shared.update(conn=connect(), path=DB_PATH)
+        conn = shared["conn"]
+        # Changes when another program wrote to the database (not for our own writes).
+        version = conn.execute("PRAGMA data_version").fetchone()[0]
+        if version != shared["version"]:
+            shared["version"] = version
+            forget_cached()
+        try:
+            yield conn
+        except BaseException:
+            conn.rollback()
+            raise
+        conn.commit()
+
+
+SELECT_READINGS = "SELECT ts, mgdl FROM readings WHERE ts >= ? AND ts <= ? ORDER BY ts"
+
+
+def select_readings(conn, since_ts, until_ts=None):
+    return [(r[0], r[1]) for r in conn.execute(SELECT_READINGS, (since_ts, until_ts or 2 ** 40))]
 
 
 def store(rows):
     with db() as conn:
+        before = conn.total_changes
         conn.executemany("INSERT OR IGNORE INTO readings (ts, mgdl, trend) VALUES (?, ?, ?)", rows)
+        if conn.total_changes != before and recent["since"] is not None:
+            # Read back what's there from the oldest of these on (older points can fill gaps).
+            start = max(recent["since"], min(r[0] for r in rows))
+            recent["rows"][bisect.bisect_left(recent["rows"], (start,)):] = select_readings(conn, start)
 
 
 def history(since_ts, until_ts=None):
+    """Readings [(ts, mgdl)] between two times, from memory when they're recent enough."""
+    floor = int(time.time()) - RECENT_DAYS * 86400
+    if since_ts < floor:
+        # A long range, on a connection of its own so the others don't wait for it.
+        with db():  # the tables exist
+            pass
+        with contextlib.closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+            return select_readings(conn, since_ts, until_ts)
     with db() as conn:
-        rows = conn.execute("SELECT ts, mgdl FROM readings WHERE ts >= ? AND ts <= ? ORDER BY ts",
-                            (since_ts, until_ts or 2 ** 40)).fetchall()
-    return [(r[0], r[1]) for r in rows]
+        if recent["since"] is None or since_ts < recent["since"]:
+            recent.update(since=floor, rows=select_readings(conn, floor))
+        elif recent["since"] < floor - 86400:  # once a day, drop the oldest
+            recent.update(since=floor, rows=recent["rows"][bisect.bisect_left(recent["rows"], (floor,)):])
+        return between(recent["rows"], since_ts, until_ts or 2 ** 40)
+
+
+def between(readings, start, end):
+    """The part of readings (sorted) from start to end, both included."""
+    return readings[bisect.bisect_left(readings, (start,)):bisect.bisect_left(readings, (end + 1,))]
 
 
 def event_json(r):
@@ -167,8 +244,13 @@ def remove_photo(name):
 events_version = 0  # bumped on every change to the log, so cached fits know to redo
 
 
-def add_event(body):
+def bump_events():
     global events_version
+    with db_lock:
+        events_version += 1
+
+
+def add_event(body):
     kind = body.get("kind")
     if kind not in ("meal", "insulin", "exercise"):
         raise ValueError("kind must be meal, insulin or exercise")
@@ -187,7 +269,7 @@ def add_event(body):
         if body.get("photo"):
             save_photo(conn, eid, body)
         row = conn.execute("SELECT * FROM events WHERE id = ?", (eid,)).fetchone()
-    events_version += 1
+    bump_events()
     return event_json(row)
 
 
@@ -208,7 +290,6 @@ EDITABLE = {"carbs": "carbs", "units": "units", "insulinType": "insulin_type", "
 
 def update_event(eid, body):
     """Changes the fields present in body; the others stay as they are."""
-    global events_version
     with db() as conn:
         row = conn.execute("SELECT * FROM events WHERE id = ?", (eid,)).fetchone()
         if not row:
@@ -234,16 +315,15 @@ def update_event(eid, body):
         if body.get("photo"):
             save_photo(conn, eid, body)
         row = conn.execute("SELECT * FROM events WHERE id = ?", (eid,)).fetchone()
-    events_version += 1
+    bump_events()
     return event_json(row)
 
 
 def delete_event(eid):
-    global events_version
     with db() as conn:
         row = conn.execute("SELECT photo FROM events WHERE id = ?", (eid,)).fetchone()
         conn.execute("DELETE FROM events WHERE id = ?", (eid,))
-    events_version += 1
+    bump_events()
     if row and row["photo"]:
         remove_photo(row["photo"])
 
@@ -259,6 +339,8 @@ def fitted(low=70):
         readings = history(since)
         key = (readings[-1][0] if readings else None, events_version)
         if fit_cache.get(low, (None,))[0] != key:
+            if len(fit_cache) > 8:  # only a few different settings are ever in use
+                fit_cache.clear()
             fit_cache[low] = (key, exercise.fit(readings, events(since), low, since))
         return fit_cache[low][1]
 
@@ -267,17 +349,41 @@ def dosing_params(low=70):
     return fitted(low)[0]
 
 
+outcomes = {}   # (kind, low, high) -> (what they were worked out from, {event id: (readings in its window, result)})
+
+
+def settled(kind, low, high, params, fx, version):
+    """Results kept for finished meals or sessions, which don't change until the log or the learned
+    numbers do. Each also has to match on how many readings its window holds (they're only ever added)."""
+    basis = (version, params and (params["sensitivity"], [b["carbRatio"] for b in params["byTime"].values()]),
+             fx.isf, fx.model["rates"], [e["id"] for e in fx.exercises], fx.rapid[0]["id"] if fx.rapid else None)
+    found = outcomes.get((kind, low, high))
+    if not found or found[0] != basis:
+        if len(outcomes) > 8:
+            outcomes.clear()
+        found = outcomes[(kind, low, high)] = (basis, {})
+    return found[1]
+
+
 def meals_with_impact(since_ts, high, low=70):
     now = time.time()
+    version = events_version   # before reading the log, so a change meanwhile can't be missed
     context = events(since_ts - 4 * 3600)
     meals = [e for e in context if e["kind"] == "meal"]
     insulin = [e for e in context if e["kind"] == "insulin"]
     params, fx = fitted(low)
+    done = settled("meal", low, high, params, fx, version)
+    every = history(int(since_ts) - 15 * 60)
     out = []
     for m in meals:
         if m["ts"] < since_ts:
             continue
-        readings = history(m["ts"] - 15 * 60, m["ts"] + insights.MEAL_WINDOW)
+        readings = between(every, m["ts"] - 15 * 60, m["ts"] + insights.MEAL_WINDOW)
+        kept = done.get(m["id"])
+        if kept and kept[0] == len(readings):
+            m.update(kept[1])
+            out.append(m)
+            continue
         # Only exercise that can be named counts: a faint boost from the day before isn't "with exercise".
         items = fx.describe(m["ts"] - 3600, m["ts"] + insights.MEAL_WINDOW)
         meal_fx = fx if items else dosing.NO_EXERCISE
@@ -287,22 +393,37 @@ def meals_with_impact(since_ts, high, low=70):
         m["exercise"] = None
         if abs(exercised) >= 10:
             m["exercise"] = {"items": items, "effect": round(exercised)}
+        if now >= m["ts"] + insights.MEAL_WINDOW:
+            done[m["id"]] = (len(readings), {k: m[k] for k in ("impact", "dose", "exercise")})
         out.append(m)
     return out
 
 
 def exercise_with_impact(since_ts, low=70):
     now = time.time()
+    version = events_version
     context = events(since_ts - 6 * 3600)
     params, fx = fitted(low)
+    done = settled("exercise", low, None, params, fx, version)
+    every = history(int(since_ts) - 15 * 60)
     out = []
     for e in exercise.sessions(context):
         if e["ts"] < since_ts:
             continue
-        e["impact"] = exercise.impact(e, history(e["ts"] - 15 * 60, exercise.ends_at(e) + 12 * 3600), params, fx, context, low, now)
+        finished = exercise.ends_at(e) + 12 * 3600
+        readings = between(every, e["ts"] - 15 * 60, finished)
+        kept = done.get(e["id"])
+        if kept and kept[0] == len(readings):
+            e["impact"] = kept[1]
+            out.append(e)
+            continue
+        e["impact"] = exercise.impact(e, readings, params, fx, context, low, now)
         for k in ("lowest", "lowAfter"):
             if e["impact"] and e["impact"][k]:
                 e["impact"][k]["timestamp"] = iso(e["impact"][k]["ts"])
+        # Near the start of the range a slow meal from before it may be missing from context, so those aren't kept.
+        if now >= finished and e["ts"] >= since_ts + 3 * 3600:
+            done[e["id"]] = (len(readings), e["impact"])
         out.append(e)
     return out
 
@@ -659,7 +780,43 @@ def allowed_host(header):
 allowed_hosts = set()
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 32   # clients ask for several things at once
+
+
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"     # connections stay open between requests
+    timeout = 90                      # seconds an idle one is kept: longer than the clients' polling interval
+    disable_nagle_algorithm = True
+    wbufsize = 64 * 1024              # headers and body go out together
+    unread = 0                        # bytes of this request's body not read yet
+
+    def parse_request(self):
+        ok = super().parse_request()
+        if ok:
+            length = self.headers.get("content-length") or "0"
+            self.unread = int(length) if length.isdigit() else 1
+            if self.headers.get("transfer-encoding"):
+                self.unread = 1
+        return ok
+
+    def handle_one_request(self):
+        super().handle_one_request()
+        # Closing with the body still unread can reset the connection before the client reads the answer.
+        length = self.headers.get("content-length", "") if getattr(self, "headers", None) else ""
+        if self.unread and length.isdigit() and int(length) <= 1024 * 1024 and not self.headers.get("transfer-encoding"):
+            try:
+                self.rfile.read(int(length))
+            except OSError:
+                pass
+        self.unread = 0
+
+    def end_headers(self):
+        # A body left unread would be taken for the next request, so such a connection isn't kept.
+        if self.unread and not self.close_connection:
+            self.send_header("connection", "close")
+        super().end_headers()
+
     def _trusted(self, json_body=False):
         """Refuses requests a web page on another site could make from your browser."""
         if not allowed_host(self.headers.get("host")):
@@ -677,14 +834,31 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("content-length") or 0)
         if length > 20 * 1024 * 1024:
             raise ValueError("Request too large")
-        return json.loads(self.rfile.read(length) or b"{}")
+        data = self.rfile.read(length)
+        self.unread = 0
+        return json.loads(data or b"{}")
 
     def _send(self, body, ctype, extra=None, status=200):
+        """Sends body, compressed when that helps, or 304 when the client says it already has it."""
+        extra = dict(extra or {})
+        if self.command == "GET" and status == 200:
+            extra["etag"] = f'"{hashlib.blake2b(body, digest_size=12).hexdigest()}"'
+            if self.headers.get("if-none-match") == extra["etag"]:
+                self.send_response(304)
+                self.send_header("etag", extra["etag"])
+                self.send_header("cache-control", "no-store")
+                self.end_headers()
+                return
+        if len(body) > 1000 and not ctype.startswith("image/") or ctype == "image/svg+xml":
+            extra["vary"] = "accept-encoding"
+            if "gzip" in (self.headers.get("accept-encoding") or "").lower():
+                body = gzip.compress(body, 1)
+                extra["content-encoding"] = "gzip"
         self.send_response(status)
         self.send_header("content-type", ctype)
         self.send_header("content-length", str(len(body)))
         self.send_header("cache-control", "no-store")
-        for k, v in (extra or {}).items():
+        for k, v in extra.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
@@ -734,7 +908,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/export.csv":
             lines = ["timestamp_utc,local_time,mg_dl,mmol_l"]
             for ts, m in history(0):
-                local = localtime.at(ts).strftime("%Y-%m-%d %H:%M:%S")
+                local = localtime.at(ts).isoformat(" ")[:19]
                 lines.append(f"{iso(ts)},{local},{m},{m / 18.0182:.1f}")
             self._send(("\n".join(lines) + "\n").encode(), "text/csv",
                        {"content-disposition": 'attachment; filename="glucose.csv"'})
@@ -848,14 +1022,15 @@ def main():
         f"slow meals over {dosing.SLOW_MEAL_MINUTES:g} min")
     log(f"Time zone: {localtime.describe()}; dose limits: {dosing.LIMITS}; basal checks: {basal.LIMITS}; targets: {TARGETS}; correction reminders: {correction.LIMITS}")
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    db().close()
+    with db():
+        pass
     client = LibreLinkUp(cfg["email"], cfg["password"], cfg.get("baseUrl"), cfg.get("version", "4.16.0"))
     threading.Thread(target=poll_loop, args=(client,), daemon=True).start()
     threading.Thread(target=summary_scheduler, daemon=True).start()
     allowed_hosts.update(h.lower() for h in cfg.get("hosts", []))
     host = "0.0.0.0" if cfg.get("lan") else "127.0.0.1"
     log(f"serving on http://{host}:{PORT}/")
-    ThreadingHTTPServer((host, PORT), Handler).serve_forever()
+    Server((host, PORT), Handler).serve_forever()
 
 
 if __name__ == "__main__":

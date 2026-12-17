@@ -51,13 +51,15 @@ class GlucoseService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIFICATION_ID, notification(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        synchronized(drawing) {
+            startForeground(NOTIFICATION_ID, notification(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        }
         scheduleNext()
         val wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GlucoseBar:poll").apply { acquire(60_000) }
         scope.launch {
             try {
-                Store.refresh()
+                Store.refresh(polling = true)
                 Updater.checkIfDue(this@GlucoseService)
             } finally {
                 if (wakeLock.isHeld) wakeLock.release()
@@ -95,14 +97,28 @@ class GlucoseService : Service() {
             runCatching { context.startForegroundService(Intent(context, GlucoseService::class.java)) }
         }
 
-        /** Redraws the status bar notification with the current data. */
+        private val drawing = Any()
+        private var drawn: Any? = null
+
+        /** Redraws the status bar notification with the current data, if what it shows has changed. */
         fun update(context: Context) {
-            if (running) context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(context))
+            if (!running) return
+            synchronized(drawing) {
+                if (shown(Store.data.value, Store.settings.value) != drawn) {
+                    context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(context))
+                }
+            }
         }
+
+        /** Everything the notification is drawn from; the title and range also change as a reading gets old. */
+        private fun shown(data: Data, settings: Settings): Any = listOf(
+            data.state, data.fetchError, settings, data.title(settings), data.range(settings), data.headingLow(settings), Alerts.snoozedUntil,
+        )
 
         private fun notification(context: Context): Notification {
             val data = Store.data.value
             val settings = Store.settings.value
+            drawn = shown(data, settings)
             val r = data.reading
             val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault())
             val lines = buildList {

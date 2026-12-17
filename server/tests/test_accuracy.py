@@ -124,6 +124,7 @@ class SlowMeals(Isolated):
             self.assertEqual((e["absorption"], e["slow"]), (None, False))
             e = libre_server.add_event({"kind": "insulin", "units": 2, "slow": True})
             self.assertIsNone(e["absorption"])
+            libre_server.close_db()  # Windows can't remove an open file
 
     def test_slow_meal_minutes_are_configurable(self):
         dosing.configure_insulin({"slowMealMinutes": 240})

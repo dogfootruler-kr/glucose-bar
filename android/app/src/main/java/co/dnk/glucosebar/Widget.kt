@@ -40,8 +40,19 @@ class Widget : AppWidgetProvider() {
     companion object {
         fun update(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
-            manager.getAppWidgetIds(ComponentName(context, Widget::class.java)).forEach { render(context, manager, it) }
+            val ids = manager.getAppWidgetIds(ComponentName(context, Widget::class.java))
+            if (ids.isEmpty()) return
+            val data = Store.data.value
+            val settings = Store.settings.value
+            // Everything it's drawn from: skips redrawing the charts when nothing on it would change.
+            val shown = listOf(ids.toList(), data.state, data.fetchError, settings, data.range(settings), data.isStale(settings),
+                data.headingLow(settings), data.reading?.let { age(it.timestamp) }, context.resources.configuration.uiMode)
+            if (shown == drawn) return
+            ids.forEach { render(context, manager, it) }
+            drawn = shown
         }
+
+        @Volatile private var drawn: Any? = null
 
         private fun render(context: Context, manager: AppWidgetManager, id: Int) {
             // The sizes the launcher shows the widget at (portrait and landscape), to draw each chart at its real size.

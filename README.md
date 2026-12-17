@@ -4,7 +4,7 @@ FreeStyle Libre glucose in the macOS menu bar, the Windows tray and an Android s
 
 Phone (Libre app) → LibreView cloud → LibreLinkUp API → `server/libre_server.py` (port 8765, SQLite history) → `GlucoseBar.app`, GlucoseTray, the Android app and the web page
 
-The server is a Python script (standard library only for glucose) and runs on any computer with Python 3: the installer sets it up on a Mac, and it runs the same way on Linux or Windows (see [Running the server elsewhere](#running-the-server-elsewhere)).
+The server is a Python script (standard library only for glucose) and runs on any computer with Python 3: the installer sets it up on a Mac, and it runs the same way on Linux, Windows or an Android phone with Homedroid (see [Running the server elsewhere](#running-the-server-elsewhere)).
 
 <p>
   <img src="docs/screenshots/mac-menu.png" width="250" alt="Menu bar dropdown: current value and trend, 6-hour chart, time in range, recent meals">
@@ -80,6 +80,17 @@ echo '{"email": "you@example.com", "password": "...", "ai": {"provider": "gemini
 ```
 
 Outside macOS there's no Keychain, so the password goes in `config.json` (keep the file private, e.g. `chmod 600`). Readings are stored under `~/Library/Application Support/freestyle-bar/` in your home folder on every system. Keep it running with whatever the system offers (a systemd user service, Task Scheduler, …); the self-updater is Mac-only, so update with `git pull` and a restart.
+
+An old Android phone works too, with Homedroid: add this repository as a git deployment with the Python runtime. This is how the author's server runs (a Pixel 8 Pro, reached over Tailscale):
+
+| Setting | Value |
+|---|---|
+| Branch | `main`, with auto-deploy on, so a push to `main` updates the live server |
+| Build | `python3 -m venv .venv && .venv/bin/pip install -q claude-agent-sdk` |
+| Start | `export PATH="/root/.local/bin:$PATH" USE_BUILTIN_RIPGREP=0; exec .venv/bin/python server/libre_server.py` |
+| Port | 8765 |
+
+`config.json` goes in `~/.config/freestyle-bar/` on the phone, as above, and the AI features with Claude need a `claude` login there. Use the phone's Tailscale name or `100.x` address as the server address in the apps. The server finds the local time zone itself, or set `"timezone"` if the phone's Linux environment runs in UTC.
 
 A free cloud VM works too, so no computer of yours has to stay on: an Oracle Cloud *Always Free* ARM instance (Seoul and Chuncheon regions in Korea) or a Google Cloud e2-micro, with the server as a systemd service, Tailscale for access and the Gemini provider for the AI features. Keep `"lan": false` and don't open port 8765 in the cloud firewall; Tailscale is the only way in.
 

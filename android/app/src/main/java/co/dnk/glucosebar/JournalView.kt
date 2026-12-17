@@ -96,20 +96,24 @@ fun JournalView(nav: Nav) {
     var order by rememberSaveable { mutableStateOf(Order.Date) }
     var sortMenu by remember { mutableStateOf(false) }
 
-    val list = data.entries.filter {
-        when (filter) {
-            Filter.All -> true
-            Filter.Meals -> it.isMeal
-            Filter.Insulin -> it.isInsulin
-            Filter.Exercise -> it.isExercise
+    val visible = remember(data.entries, data.meals, filter, order) {
+        val list = data.entries.filter {
+            when (filter) {
+                Filter.All -> true
+                Filter.Meals -> it.isMeal
+                Filter.Insulin -> it.isInsulin
+                Filter.Exercise -> it.isExercise
+            }
+        }
+        when (order) {
+            Order.Date -> list.reversed()
+            else -> list.mapNotNull { e -> data.meal(e.id)?.score?.let { e to it } }
+                .let { scored -> if (order == Order.Best) scored.sortedByDescending { it.second } else scored.sortedBy { it.second } }
+                .map { it.first }
         }
     }
-    val visible = when (order) {
-        Order.Date -> list.reversed()
-        else -> list.mapNotNull { e -> data.meal(e.id)?.score?.let { e to it } }
-            .let { scored -> if (order == Order.Best) scored.sortedByDescending { it.second } else scored.sortedBy { it.second } }
-            .map { it.first }
-    }
+    val zone = ZoneId.systemDefault()
+    val days = remember(visible, zone) { visible.groupBy { it.timestamp.atZone(zone).toLocalDate() } }
 
     Scaffold(
         topBar = {
@@ -154,10 +158,9 @@ fun JournalView(nav: Nav) {
                 }
             }
             if (order == Order.Date) {
-                val zone = ZoneId.systemDefault()
-                visible.groupBy { it.timestamp.atZone(zone).toLocalDate() }.forEach { (day, entries) ->
-                    item(key = day.toString()) { DayHeader(day, entries) }
-                    items(entries, key = { it.id }) { entry ->
+                days.forEach { (day, entries) ->
+                    item(key = day.toString(), contentType = "day") { DayHeader(day, entries) }
+                    items(entries, key = { it.id }, contentType = { "entry" }) { entry ->
                         EntryRow(data, settings, entry, Modifier.clickable { nav.open(Screen.Detail(entry.id)) }.padding(horizontal = 16.dp, vertical = 6.dp))
                     }
                 }
@@ -197,11 +200,14 @@ private fun DayHeader(day: LocalDate, entries: List<GlucoseEvent>) {
     }
 }
 
+private val rowTime = DateTimeFormatter.ofPattern("HH:mm")
+private val rowDayTime = DateTimeFormatter.ofPattern("EEE d MMM HH:mm")
+
 /** One entry, used in the journal and on the home screen. */
 @Composable
 fun EntryRow(data: Data, settings: Settings, entry: GlucoseEvent, modifier: Modifier = Modifier, compact: Boolean = false, showsDay: Boolean = false) {
     val meal = data.meal(entry.id)
-    val time = DateTimeFormatter.ofPattern(if (showsDay) "EEE d MMM HH:mm" else "HH:mm").withZone(ZoneId.systemDefault()).format(entry.timestamp)
+    val time = (if (showsDay) rowDayTime else rowTime).format(entry.timestamp.atZone(ZoneId.systemDefault()))
     val details = buildList {
         add(time)
         when (entry.kind) {
@@ -252,7 +258,7 @@ fun EntryIcon(entry: GlucoseEvent, size: Dp) {
     val shape = RoundedCornerShape(size * 0.22f)
     val photo = entry.photo?.takeIf { entry.isMeal }
     if (photo != null) {
-        Photo(photo, Modifier.size(size).clip(shape))
+        Photo(photo, Modifier.size(size).clip(shape), small = true)
     } else {
         Box(Modifier.size(size).background(entry.tint.copy(alpha = 0.15f), shape), contentAlignment = Alignment.Center) {
             Text(entry.emoji, fontSize = (size.value * 0.45f).sp)
@@ -262,8 +268,8 @@ fun EntryIcon(entry: GlucoseEvent, size: Dp) {
 
 /** A photo saved with an entry, loaded from the server. */
 @Composable
-fun Photo(path: String, modifier: Modifier) {
-    val image by produceState(Store.cachedPhoto(path), path) { value = Store.photo(path) }
+fun Photo(path: String, modifier: Modifier, small: Boolean = false) {
+    val image by produceState(Store.cachedPhoto(path, small), path, small) { value = Store.photo(path, small) }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
         image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -28,7 +29,9 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -70,41 +73,17 @@ fun GlucoseChart(
     val measurer = rememberTextMeasurer()
     val colors = MaterialTheme.colorScheme
     val labelStyle = TextStyle(fontSize = 10.sp, color = colors.onSurfaceVariant)
-    val maxValue = maxOf(250, ((points + forecast).maxOfOrNull { it.mgdl } ?: 0) + 30)
+    val maxValue = remember(points, forecast) { maxOf(250, maxOf(points.maxOfOrNull { it.mgdl } ?: 0, forecast.maxOfOrNull { it.mgdl } ?: 0) + 30) }
     val span = Duration.between(start, end).seconds.coerceAtLeast(1).toFloat()
-    var touchX by remember { mutableStateOf<Float?>(null) }
-    var width by remember { mutableStateOf(1f) }
+    // Room above the plot for marker labels (one row, or two on an entry's chart).
+    val topSpace = if (highlight != null) 26.dp else 14.dp
 
-    fun x(t: Instant, w: Float) = w * Duration.between(start, t).seconds / span
-    fun timeAt(px: Float, w: Float): Instant = start.plusSeconds((px / w * span).toLong())
-
-    val touched = touchX?.let { tx ->
-        val t = timeAt(tx, width)
-        points.minByOrNull { abs(Duration.between(it.timestamp, t).seconds) }?.let { p ->
-            val near = events.filter {
-                abs(Duration.between(it.timestamp, t).seconds) < span / 40 || (it.isExercise && t >= it.timestamp && t <= it.end)
-            }
-            p to near
-        }
-    }
+    fun x(t: Instant, w: Float) = w * (t.epochSecond - start.epochSecond) / span
 
     Box(modifier.fillMaxWidth().height(height)) {
-        Canvas(
-            Modifier.fillMaxWidth().height(height).pointerInput(points) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    touchX = down.position.x
-                    do {
-                        val event = awaitPointerEvent()
-                        event.changes.firstOrNull()?.let { touchX = it.position.x; it.consume() }
-                    } while (event.changes.any { it.pressed })
-                    touchX = null
-                }
-            },
-        ) {
-            width = size.width
-            // Room above the plot for marker labels (one row, or two on an entry's chart).
-            val top = (if (highlight != null) 26 else 14).dp.toPx()
+        // On a layer of its own, so moving a finger over the chart doesn't draw it again.
+        Canvas(Modifier.fillMaxWidth().height(height).graphicsLayer()) {
+            val top = topSpace.toPx()
             val bottom = size.height - 14.dp.toPx()
             fun y(mgdl: Int) = bottom - (bottom - top) * (mgdl - 40f) / (maxValue - 40f)
 
@@ -180,9 +159,52 @@ fun GlucoseChart(
             low?.let {
                 drawCircle(Palette.low, 4.dp.toPx(), Offset(x(it.timestamp, size.width), y(it.mgdl)))
             }
+        }
+        TouchedValue(points, events, start, span, maxValue, topSpace, settings)
+        if (points.isEmpty()) {
+            Text("No readings", Modifier.align(Alignment.Center), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+        }
+    }
+}
 
-            // Value under the finger.
+/** The value under the finger, over the chart: a line and dot at the closest reading, and a box with what's there. */
+@Composable
+private fun TouchedValue(
+    points: List<Point>, events: List<GlucoseEvent>, start: Instant, span: Float, maxValue: Int, topSpace: Dp, settings: Settings,
+) {
+    val colors = MaterialTheme.colorScheme
+    var touchX by remember { mutableStateOf<Float?>(null) }
+    var width by remember { mutableStateOf(1f) }
+    fun x(t: Instant, w: Float) = w * (t.epochSecond - start.epochSecond) / span
+
+    val touched = touchX?.let { tx ->
+        val t = start.plusSeconds((tx / width * span).toLong())
+        points.minByOrNull { abs(it.timestamp.epochSecond - t.epochSecond) }?.let { p ->
+            val near = events.filter {
+                abs(it.timestamp.epochSecond - t.epochSecond) < span / 40 || (it.isExercise && t >= it.timestamp && t <= it.end)
+            }
+            p to near
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Canvas(
+            Modifier.fillMaxSize().onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }.pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    touchX = down.position.x
+                    do {
+                        val event = awaitPointerEvent()
+                        event.changes.firstOrNull()?.let { touchX = it.position.x; it.consume() }
+                    } while (event.changes.any { it.pressed })
+                    touchX = null
+                }
+            },
+        ) {
             touched?.first?.let { p ->
+                val top = topSpace.toPx()
+                val bottom = size.height - 14.dp.toPx()
+                fun y(mgdl: Int) = bottom - (bottom - top) * (mgdl - 40f) / (maxValue - 40f)
                 val px = x(p.timestamp, size.width)
                 drawLine(colors.onSurfaceVariant.copy(alpha = 0.6f), Offset(px, top), Offset(px, bottom), 1.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())))
@@ -205,9 +227,6 @@ fun GlucoseChart(
                 Text(formatTime(p.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 near.forEach { Text(it.label, style = MaterialTheme.typography.labelSmall, color = it.tint, maxLines = 1) }
             }
-        }
-        if (points.isEmpty()) {
-            Text("No readings", Modifier.align(Alignment.Center), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         }
     }
 }

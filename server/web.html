@@ -691,10 +691,23 @@ $('save').onclick = async () => {
   $('save').disabled = false;
 };
 
-async function load() {
+const getJson = url => fetch(url).then(r => r.json());
+let loads = 0;
+// `title` only: just the reading, for a tab in the background that shows it in its title.
+async function load(title = false) {
+  const mine = ++loads;   // a newer load (another chart range, say) replaces this one
   [...seg.children].forEach(b => b.classList.toggle('on', b.textContent === hours + 'h'));
   try {
-    const g = await (await fetch(`/glucose?hours=${hours}&high=${HIGH}&low=${LOW}&target=${DOSE_TARGET}`)).json();
+    // All asked for at once; the reading is shown as soon as it's in.
+    const rest = title ? null : Promise.all([
+      getJson(`/stats?low=${LOW}&high=${HIGH}`),
+      getJson(`/meals?days=30&low=${LOW}&high=${HIGH}`),
+      getJson('/events?hours=720'),
+      fetch(`/exercise?days=30&low=${LOW}`).then(r => r.ok ? r.json() : []).catch(() => []),
+    ]);
+    rest?.catch(() => {});   // reported where it's awaited below
+    const g = await getJson(`/glucose?hours=${hours}&high=${HIGH}&low=${LOW}&target=${DOSE_TARGET}`);
+    if (mine !== loads) return;
     const r = g.reading;
     if (r) {
       const el = $('value');
@@ -707,18 +720,19 @@ async function load() {
     }
     renderForecast(g.forecast, g.postExercise);
     renderCorrection(g.correction);
-    renderInsulin(await (await fetch('/events?hours=24')).json());
     draw(g.history, g.forecast, g.events || []);
     $('estimate').disabled = !g.aiAvailable;
     $('estimate').title = g.aiAvailable ? '' : "AI isn't set up on the server: see AI providers in the README.";
-    const st = await (await fetch(`/stats?low=${LOW}&high=${HIGH}`)).json();
+    if (title) return;
+    const [st, m, en, ex] = await rest;
+    if (mine !== loads) return;
     statBlock('today', st.today); statBlock('week', st.week);
-    meals = await (await fetch(`/meals?days=30&low=${LOW}&high=${HIGH}`)).json();
-    entries = await (await fetch('/events?hours=720')).json();
-    exercise = await fetch(`/exercise?days=30&low=${LOW}`).then(r => r.ok ? r.json() : []).catch(() => []);
+    meals = m; entries = en; exercise = ex;
+    renderInsulin(entries.filter(e => Date.parse(e.timestamp) >= Date.now() - 24 * 3600e3));
     renderMeals();
     setMaxTime();
   } catch (e) {
+    if (mine !== loads) return;
     $('when').textContent = 'Server unreachable';
     document.title = 'Glucose';
   }
@@ -731,7 +745,8 @@ async function loadSettings() {
 }
 loadSettings().then(load);
 loadSummary();
-setInterval(load, 60000);
+setInterval(() => load(document.hidden), 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 </script>
 </body>
 </html>

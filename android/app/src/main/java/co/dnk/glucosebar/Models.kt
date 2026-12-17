@@ -18,10 +18,42 @@ import kotlin.math.roundToInt
 /** The server sends ISO-8601 with an offset (`2026-10-22T08:15:00+00:00`), sometimes with microseconds. */
 object InstantSerializer : KSerializer<Instant> {
     override val descriptor = PrimitiveSerialDescriptor("Instant", PrimitiveKind.STRING)
-    override fun deserialize(decoder: Decoder): Instant = OffsetDateTime.parse(decoder.decodeString()).toInstant()
+    override fun deserialize(decoder: Decoder): Instant = parseInstant(decoder.decodeString())
     override fun serialize(encoder: Encoder, value: Instant) =
         // Whole seconds, like the server: Python before 3.11 only parses 0, 3 or 6 fractional digits.
         encoder.encodeString(DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(value.truncatedTo(ChronoUnit.SECONDS).atOffset(ZoneOffset.UTC)))
+}
+
+/** Reads the server's usual form (`2026-10-22T08:15:00+00:00`) directly, which is many times faster; a day's chart has 1440. */
+fun parseInstant(s: String): Instant {
+    fun number(from: Int, to: Int): Int {
+        var n = 0
+        for (i in from until to) {
+            val digit = s[i] - '0'
+            if (digit !in 0..9) return -1
+            n = n * 10 + digit
+        }
+        return n
+    }
+    if (s.length == 25 && s.endsWith("+00:00") && s[4] == '-' && s[7] == '-' && s[10] == 'T' && s[13] == ':' && s[16] == ':') {
+        val year = number(0, 4)
+        val month = number(5, 7)
+        val day = number(8, 10)
+        val hour = number(11, 13)
+        val minute = number(14, 16)
+        val second = number(17, 19)
+        if (year >= 1970 && month in 1..12 && day in 1..28 && hour in 0..23 && minute in 0..59 && second in 0..59) {
+            return Instant.ofEpochSecond(daysFromEpoch(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)
+        }
+    }
+    return OffsetDateTime.parse(s).toInstant()  // anything else, and the days that need checking against the month
+}
+
+/** Days from 1970-01-01, counting years from March so the leap day comes last. */
+private fun daysFromEpoch(year: Int, month: Int, day: Int): Long {
+    val y = if (month <= 2) year - 1L else year.toLong()
+    val dayOfYear = (153 * (month + (if (month > 2) -3 else 9)) + 2) / 5 + day - 1
+    return y * 365 + y / 4 - y / 100 + y / 400 + dayOfYear - 719_468
 }
 
 typealias Time = @Serializable(with = InstantSerializer::class) Instant

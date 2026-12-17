@@ -11,6 +11,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +32,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /** Everything fetched from the server, and what's worked out from it. */
@@ -110,18 +113,21 @@ data class Data(
     }
 
     /** Meals from the last 30 days to log again, newest first, one per description. */
-    val previousMeals: List<GlucoseEvent>
-        get() {
-            val seen = mutableSetOf<String>()
-            return entries.reversed().filter { e ->
-                val note = e.note?.trim().orEmpty()
-                e.isMeal && note.isNotEmpty() && seen.add(note.lowercase())
-            }
+    val previousMeals: List<GlucoseEvent> by lazy {
+        val seen = mutableSetOf<String>()
+        entries.reversed().filter { e ->
+            val note = e.note?.trim().orEmpty()
+            e.isMeal && note.isNotEmpty() && seen.add(note.lowercase())
         }
+    }
 
-    fun entry(id: Int) = entries.firstOrNull { it.id == id }
-    fun meal(id: Int) = meals.firstOrNull { it.id == id }
-    fun exerciseImpact(id: Int) = sessions.firstOrNull { it.id == id }?.impact
+    private val entriesById by lazy { entries.associateBy { it.id } }
+    private val mealsById by lazy { meals.associateBy { it.id } }
+    private val sessionsById by lazy { sessions.associateBy { it.id } }
+
+    fun entry(id: Int) = entriesById[id]
+    fun meal(id: Int) = mealsById[id]
+    fun exerciseImpact(id: Int) = sessionsById[id]?.impact
 }
 
 enum class Range {
@@ -154,7 +160,10 @@ object Store {
     @Volatile var uiVisible = false
     private var lastSummaryFetch = Instant.EPOCH
     private val refreshing = Mutex()
-    private val photos = LruCache<String, ImageBitmap>(40)
+    /** Decoded photos, by path and whether it's the small one for lists; limited by memory, not by how many. */
+    private val photos = object : LruCache<Pair<String, Boolean>, ImageBitmap>((Runtime.getRuntime().maxMemory() / 8).toInt()) {
+        override fun sizeOf(key: Pair<String, Boolean>, value: ImageBitmap) = value.width * value.height * 4
+    }
 
     val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
@@ -221,29 +230,37 @@ object Store {
     }
 
     fun pref(key: String): Long = prefs.getLong(key, 0)
-    fun setPref(key: String, value: Long) = prefs.edit().putLong(key, value).apply()
+    fun setPref(key: String, value: Long) {
+        if (pref(key) != value) prefs.edit().putLong(key, value).apply()
+    }
 
     // MARK: refresh
 
     /**
      * Fetches the latest reading, and with `full` (a screen is showing) the stats, meals, journal and exercise too.
-     * Then posts any alerts and updates the notification and widget.
+     * Then posts any alerts and updates the notification and widget. With `polling` (the service's own tick), data a
+     * screen fetched a moment ago isn't fetched again.
      */
-    suspend fun refresh(full: Boolean = uiVisible) {
+    suspend fun refresh(full: Boolean = uiVisible, polling: Boolean = false) = withContext(Dispatchers.Default) {  // off the main thread
         refreshing.withLock {
+            val d = data.value
+            if (polling && uiVisible && d.state != null && d.fetchError == null &&
+                Duration.between(d.lastSuccess, Instant.now()).seconds in 0..20) return@withLock
             val s = settings.value
             try {
                 // The widget shows up to 6 hours.
                 val hours = if (full) maxOf(s.chartHours, 6) else 6
                 val state: ServerState = get("/glucose?hours=$hours&high=${s.targetHigh}&low=${s.targetLow}&target=${s.doseTarget}")
                 _data.update { it.copy(state = state, aiAvailable = state.aiAvailable) }
-                if (full) {
-                    val stats: StatsResponse = get("/stats?low=${s.targetLow}&high=${s.targetHigh}")
-                    val meals: List<Meal> = get("/meals?days=30&low=${s.targetLow}&high=${s.targetHigh}")
-                    val entries: List<GlucoseEvent> = get("/events?hours=720")
-                    val sessions: List<Exercise> = runCatching { get<List<Exercise>>("/exercise?days=30&low=${s.targetLow}") }
-                        .getOrDefault(emptyList())
-                    _data.update { it.copy(stats = stats, meals = meals, entries = entries, sessions = sessions) }
+                if (full) coroutineScope {
+                    val stats = async { getIfChanged<StatsResponse>("/stats?low=${s.targetLow}&high=${s.targetHigh}") }
+                    val meals = async { getIfChanged<List<Meal>>("/meals?days=30&low=${s.targetLow}&high=${s.targetHigh}") }
+                    val entries = async { getIfChanged<List<GlucoseEvent>>("/events?hours=720") }
+                    val sessions = async {
+                        runCatching { getIfChanged<List<Exercise>>("/exercise?days=30&low=${s.targetLow}") }.getOrDefault(emptyList())
+                    }
+                    val all = Data(stats = stats.await(), meals = meals.await(), entries = entries.await(), sessions = sessions.await())
+                    _data.update { it.copy(stats = all.stats, meals = all.meals, entries = all.entries, sessions = all.sessions) }
                 }
                 if (Duration.between(lastSummaryFetch, Instant.now()) > Duration.ofMinutes(10)) refreshSummary()
                 _data.update { it.copy(fetchError = null, lastSuccess = Instant.now()) }
@@ -327,14 +344,22 @@ object Store {
     suspend fun estimateMeal(photoJPEG: String?, text: String?): MealEstimate =
         send("POST", "/meals/estimate", json.encodeToString(EstimateRequest.serializer(), EstimateRequest(photoJPEG, "image/jpeg", text)))
 
-    /** A photo saved with an entry (its server path), cached. */
-    suspend fun photo(path: String): ImageBitmap? {
-        photos.get(path)?.let { return it }
+    /** A photo saved with an entry (its server path), cached. `small` is for the lists' icons. */
+    suspend fun photo(path: String, small: Boolean): ImageBitmap? {
+        photos.get(path to small)?.let { return it }
         val bytes = photoData(path) ?: return null
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()?.also { photos.put(path, it) }
+        return withContext(Dispatchers.Default) {
+            val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize(size.outWidth, size.outHeight, if (small) SMALL_PHOTO else LARGE_PHOTO)
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()?.also { photos.put(path to small, it) }
+        }
     }
 
-    fun cachedPhoto(path: String): ImageBitmap? = photos.get(path)
+    /** The photo if it's already loaded, or else the other size of it to show meanwhile. */
+    fun cachedPhoto(path: String, small: Boolean): ImageBitmap? = photos.get(path to small) ?: photos.get(path to !small)
 
     suspend fun photoData(path: String): ByteArray? = runCatching {
         withContext(Dispatchers.IO) { connection("GET", path, 20_000).inputStream.use { it.readBytes() } }
@@ -351,7 +376,26 @@ object Store {
 
     // MARK: HTTP
 
+    private const val SMALL_PHOTO = 160
+    private const val LARGE_PHOTO = 900
+
+    /** An answer the server can say hasn't changed, so it isn't sent or parsed again. */
+    private class Answer(val url: String, val etag: String, val value: Any)
+    private val answers = ConcurrentHashMap<String, Answer>()
+
     private suspend inline fun <reified T> get(path: String): T = json.decodeFromString(request("GET", path))
+
+    /** Like get, reusing the last answer when the server says it's the same (servers from v1.6). */
+    private suspend inline fun <reified T : Any> getIfChanged(path: String): T {
+        val slot = path.substringBefore('?')
+        val last = answers[slot]?.takeIf { it.url == url(path) }
+        var etag: String? = null
+        val url = url(path)
+        val text = fetch("GET", path, etag = last?.etag) { etag = it } ?: return last!!.value as T
+        val value: T = json.decodeFromString(text)
+        etag?.let { answers[slot] = Answer(url, it, value) } ?: answers.remove(slot)
+        return value
+    }
 
     private suspend inline fun <reified T> send(method: String, path: String, body: String): T =
         json.decodeFromString(request(method, path, body, timeout = 180_000))
@@ -365,23 +409,49 @@ object Store {
 
     /** Sends a request; the server's `{"error": ...}` replies (and other failures) become a ServerError. */
     private suspend fun request(method: String, path: String, body: String? = null, timeout: Int = 20_000): String =
+        fetch(method, path, body, timeout)!!
+
+    /** request, or null when the answer is still the one tagged `etag`. The answer's own tag goes to onEtag. */
+    private suspend fun fetch(
+        method: String, path: String, body: String? = null, timeout: Int = 20_000, etag: String? = null, onEtag: (String?) -> Unit = {},
+    ): String? =
         withContext(Dispatchers.IO) {
             val c = connection(method, path, timeout)
+            // Reading each answer to its end leaves the connection open for the next request.
+            var done = false
             try {
+                if (etag != null) c.setRequestProperty("if-none-match", etag)
                 if (body != null) {
+                    val bytes = body.toByteArray()
                     c.doOutput = true
                     c.setRequestProperty("content-type", "application/json")
-                    c.outputStream.use { it.write(body.toByteArray()) }
+                    // Sent once only: otherwise a connection lost midway is retried, which could log a dose twice.
+                    c.setFixedLengthStreamingMode(bytes.size)
+                    c.outputStream.use { it.write(bytes) }
                 }
                 val code = c.responseCode
+                if (code == HttpURLConnection.HTTP_NOT_MODIFIED && etag != null) {
+                    c.inputStream.close()
+                    done = true
+                    return@withContext null
+                }
                 if (code >= 400) {
                     val text = c.errorStream?.use { it.readBytes().decodeToString() }.orEmpty()
+                    done = true
                     val message = runCatching { json.decodeFromString(ErrorBody.serializer(), text).error }.getOrNull()
                     throw ServerError(message ?: "Server error $code")
                 }
-                c.inputStream.use { it.readBytes().decodeToString() }
+                onEtag(c.getHeaderField("etag"))
+                c.inputStream.use { it.readBytes().decodeToString() }.also { done = true }
             } finally {
-                c.disconnect()
+                if (!done) c.disconnect()
             }
         }
+}
+
+/** How much to shrink a photo while decoding (a power of two) so its shorter side is still at least `target` pixels. */
+fun sampleSize(width: Int, height: Int, target: Int): Int {
+    var sample = 1
+    while (minOf(width, height) / (sample * 2) >= target) sample *= 2
+    return sample
 }

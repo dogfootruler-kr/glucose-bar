@@ -23,7 +23,7 @@ if (Test-Path $ConfigPath) {
 }
 $Server = $Config.server.TrimEnd('/')
 
-$State = @{ reading = $null; post = $null; slope = $null; correction = $null; error = $null; lastAlert = @{}; snoozeUntil = [DateTime]::MinValue; iconHandle = [IntPtr]::Zero }
+$State = @{ reading = $null; post = $null; slope = $null; correction = $null; error = $null; lastAlert = @{}; snoozeUntil = [DateTime]::MinValue; iconHandle = [IntPtr]::Zero; iconShown = $null }
 
 function Format-Glucose([int]$mgdl) {
     if ($Config.mmol) { return ($mgdl / 18.0182).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) }
@@ -37,22 +37,27 @@ function Get-Time($value) {
 }
 
 function Set-TrayIcon([string]$text, [System.Drawing.Color]$color) {
+    # Drawn only when it changes.
+    $shown = "$text|$($color.ToArgb())"
+    if ($State.iconShown -eq $shown) { return }
     $bmp = New-Object System.Drawing.Bitmap 32, 32
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = 'AntiAlias'
     $g.TextRenderingHint = 'AntiAliasGridFit'
-    $g.FillEllipse((New-Object System.Drawing.SolidBrush $color), 0, 0, 31, 31)
+    $brush = New-Object System.Drawing.SolidBrush $color
+    $g.FillEllipse($brush, 0, 0, 31, 31)
     $size = if ($text.Length -ge 3) { 12 } else { 15 }
     $font = New-Object System.Drawing.Font 'Segoe UI', $size, ([System.Drawing.FontStyle]::Bold), ([System.Drawing.GraphicsUnit]::Pixel)
     $fmt = New-Object System.Drawing.StringFormat
     $fmt.Alignment = 'Center'; $fmt.LineAlignment = 'Center'
     $g.DrawString($text, $font, [System.Drawing.Brushes]::White, (New-Object System.Drawing.RectangleF 0, 1, 32, 32), $fmt)
-    $g.Dispose()
+    $g.Dispose(); $brush.Dispose(); $font.Dispose(); $fmt.Dispose()
     $handle = $bmp.GetHicon()
     $Tray.Icon = [System.Drawing.Icon]::FromHandle($handle)
     $bmp.Dispose()
     if ($State.iconHandle -ne [IntPtr]::Zero) { [Native.User32]::DestroyIcon($State.iconHandle) | Out-Null }
     $State.iconHandle = $handle
+    $State.iconShown = $shown
 }
 
 # Tray tooltips are limited to 63 characters.

@@ -100,6 +100,7 @@ class Effects(dosing.NoExercise):
     def __init__(self, exercises, model, isf, rapid):
         self.exercises, self.model, self.isf = exercises, model, isf
         self.rapid = sorted(rapid, key=lambda e: e["ts"])
+        self._rapid_ts = [e["ts"] for e in self.rapid]
 
     def _acute(self, exercises, t):
         return sum(self.model["rates"][_key(e)] * _scale(e, self.isf) * _shape(e, t) for e in exercises)
@@ -108,13 +109,18 @@ class Effects(dosing.NoExercise):
         """Units' worth of extra insulin action between t0 and t1 from insulin working harder."""
         n = max(1, math.ceil((t1 - t0) / 300))
         step, total = (t1 - t0) / n, 0.0
-        lo = bisect.bisect_left([e["ts"] for e in self.rapid], t0 - dosing.INSULIN_DIA * 60)
+        near = None   # the doses that can still be working between t0 and t1
         for i in range(n):
             a, b = t0 + i * step, t0 + (i + 1) * step
             k = boost(exercises, (a + b) / 2)
             if k:
+                if near is None:
+                    near = self.rapid[bisect.bisect_left(self._rapid_ts, t0 - dosing.INSULIN_DIA * 60):
+                                      bisect.bisect_left(self._rapid_ts, t1)]
+                if not near:
+                    break
                 total += k * sum(e["units"] * (dosing.insulin_on_board((a - e["ts"]) / 60) - dosing.insulin_on_board((b - e["ts"]) / 60))
-                                 for e in self.rapid[lo:] if e["ts"] < b)
+                                 for e in near if e["ts"] < b)
         return total
 
     def _relevant(self, t0, t1):

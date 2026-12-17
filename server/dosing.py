@@ -158,11 +158,19 @@ def _absorbed(events, t0, t1, field, curve):
     """Amount of `field` absorbed between t0 and t1. curve(minutes) gives the fraction absorbed;
     for carbs_absorbed each meal's own absorption time is used."""
     total = 0.0
+    carbs = curve is carbs_absorbed
     for e in events:
+        ts = e["ts"]
+        if ts >= t1:
+            continue
+        duration = (e.get("absorption") or CARB_MINUTES) if carbs else _TD
+        if (t0 - ts) / 60 >= duration:
+            continue  # all absorbed before t0
         amount = e.get(field) or 0
-        if amount and e["ts"] < t1:
-            f = (lambda m, e=e: meal_absorbed(e, m)) if curve is carbs_absorbed else curve
-            total += amount * (f((t1 - e["ts"]) / 60) - f((t0 - e["ts"]) / 60))
+        if amount and carbs:
+            total += amount * (carbs_absorbed((t1 - ts) / 60, duration) - carbs_absorbed((t0 - ts) / 60, duration))
+        elif amount:
+            total += amount * (curve((t1 - ts) / 60) - curve((t0 - ts) / 60))
     return total
 
 
@@ -269,7 +277,8 @@ def _iob(rapid, t, skip=None):
 
 def _cob(meals, t):
     """Grams of carbs still being absorbed at t."""
-    return sum(e["carbs"] * (1 - meal_absorbed(e, (t - e["ts"]) / 60)) for e in meals if e["ts"] <= t)
+    return sum(e["carbs"] * (1 - meal_absorbed(e, (t - e["ts"]) / 60)) for e in meals
+               if 0 <= t - e["ts"] < 60 * (e.get("absorption") or CARB_MINUTES))
 
 
 def _corrections(readings, index, rapid, meals, low, fx=NO_EXERCISE):

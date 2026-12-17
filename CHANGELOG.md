@@ -3,6 +3,14 @@
 Each release needs a section here, headed `## vX.Y.Z`, before its tag is pushed: the release
 workflow publishes that section as the release notes and stops if it's missing.
 
+## v1.5.1 — 2026-12-17
+- Includes everything in v1.5.0 below, whose release didn't build, so this is the first release with correction suggestions
+- Faster server, with the same answers as before: with a year of readings, everything an app fetches after a new reading takes about 45 ms to work out instead of 375, and the meal list 4 ms instead of 250 when nothing changed. Recent readings and finished meals are kept in memory, and the database connection stays open
+- Less data and battery: connections are reused, answers are compressed, and the Android app doesn't download or read again what hasn't changed
+- Android: refreshing no longer runs on the main thread, what the screens need is fetched at once instead of one after the other, photos are decoded at the size they're shown, and the notification and widget are redrawn only when they change
+- Web page: fetches everything at once, and only the reading while its tab is in the background
+- Windows tray: the icon is redrawn only when it changes
+
 ## v1.5.0 — 2026-11-28
 - Correction suggestions: when glucose has been above your target range for 30 minutes and isn't coming down, the Mac, Android and Windows apps notify you of a suggested correction dose, and the web page shows it. It's left out within 3 hours of logged rapid insulin or while carbs are still digesting. It uses the dose suggestion's own rules (insulin still active taken off, the dose cap, nothing when heading low), comes only for at least 1 u, and repeats at most every 2 hours. It's a suggestion to check before dosing, and each app has a switch for it. Settings are under `"correctionAlerts"` in `config.json` (see Correction suggestions in the README)
 

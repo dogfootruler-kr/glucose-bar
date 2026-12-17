@@ -295,7 +295,7 @@ class WebTargets(Isolated):
             libre_server.TARGETS.update(self._saved[2])
 
     def test_web_page_uses_the_targets(self):
-        with open(libre_server.WEB_PAGE) as f:
+        with open(libre_server.WEB_PAGE, encoding="utf-8") as f:
             page = f.read()
         self.assertNotIn("target=120", page)
         self.assertNotIn("target: 120", page)
