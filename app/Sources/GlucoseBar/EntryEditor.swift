@@ -341,7 +341,7 @@ struct EntryEditor: View {
         error = nil
         defer { estimating = false }
         do {
-            let result = try await store.estimateMeal(photoJPEG: photo.flatMap { jpegData($0) }, text: note.isEmpty ? nil : note)
+            let result = try await store.estimateMeal(photoJPEG: await photoJPEG(), text: note.isEmpty ? nil : note)
             estimate = result
             carbs = result.carbs.rounded()
             if note.isEmpty { note = result.description }
@@ -355,10 +355,11 @@ struct EntryEditor: View {
         error = nil
         defer { saving = false }
         do {
+            let jpeg = isMeal ? await photoJPEG() : nil
             if let existing {
-                try await store.updateEvent(existing.id, change(for: existing))
+                try await store.updateEvent(existing.id, change(for: existing, jpeg: jpeg))
             } else {
-                try await add()
+                try await add(jpeg: jpeg)
             }
             if existing == nil { reset() }
             dismiss()
@@ -367,13 +368,19 @@ struct EntryEditor: View {
         }
     }
 
-    private func add() async throws {
+    /// The photo as JPEG, made in the background (resizing and compressing takes a moment).
+    private func photoJPEG() async -> Data? {
+        guard let photo else { return nil }
+        return await Task.detached(priority: .userInitiated) { jpegData(photo) }.value
+    }
+
+    private func add(jpeg: Data?) async throws {
         var event = GlucoseStore.NewEvent(kind: kind, timestamp: time, note: note.isEmpty ? nil : note)
         switch kind {
         case "meal":
             event.carbs = carbs
             event.estimate = estimate
-            if let photo, let data = jpegData(photo) {
+            if let data = jpeg {
                 event.photo = data.base64EncodedString()
                 event.mediaType = "image/jpeg"
             }
@@ -391,13 +398,13 @@ struct EntryEditor: View {
         }
     }
 
-    private func change(for existing: GlucoseEvent) -> GlucoseStore.EventChange {
+    private func change(for existing: GlucoseEvent, jpeg: Data?) -> GlucoseStore.EventChange {
         var c = GlucoseStore.EventChange(timestamp: time, note: note)
         switch kind {
         case "meal":
             if let carbs { c.carbs = carbs } else { c.clearCarbs = true }
             if estimate != existing.estimate { c.estimate = estimate }
-            if let photo, let data = jpegData(photo) {
+            if let data = jpeg {
                 c.photo = data.base64EncodedString()
                 c.mediaType = "image/jpeg"
             } else if existing.photo != nil && !keepsPhoto {
@@ -538,7 +545,7 @@ struct PhotoWell: View {
                 if let image {
                     Image(nsImage: image).resizable().scaledToFill()
                 } else if let existing, let url = URL(string: existing, relativeTo: GlucoseStore.server) {
-                    AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { ProgressView().controlSize(.small) }
+                    ServerPhoto(url: url, points: 76) { ProgressView().controlSize(.small) }
                 } else {
                     Image(systemName: "camera").font(.title2).foregroundStyle(.secondary)
                 }

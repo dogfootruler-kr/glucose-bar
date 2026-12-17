@@ -33,12 +33,29 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         store.objectWillChange
             .merge(with: NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in })
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] in self?.updateLabel() }
+            .sink { [weak self] in self?.scheduleLabel() }
             .store(in: &observers)
     }
 
+    private var labelScheduled = false
+    private var shown: MenuBarLabel.Content?
+
+    /// A refresh changes several values at once: draw once after all of them.
+    private func scheduleLabel() {
+        guard !labelScheduled else { return }
+        labelScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.labelScheduled = false
+            self?.updateLabel()
+        }
+    }
+
+    /// Draws the label, unless it would come out the same as the one showing.
     private func updateLabel() {
-        item.button?.image = MenuBarLabel.image(for: store)
+        let content = MenuBarLabel.content(for: store)
+        guard content != shown else { return }
+        shown = content
+        item.button?.image = MenuBarLabel.image(for: content)
     }
 
     @objc private func toggle() {

@@ -3,6 +3,9 @@
 Each release needs a section here, headed `## vX.Y.Z`, before its tag is pushed: the release
 workflow publishes that section as the release notes and stops if it's missing.
 
+## v1.5.2 — 2026-12-17
+- Mac app, faster with the same answers as before: everything is fetched at once instead of one after the other over connections kept open, with compressed answers, and what hasn't changed isn't downloaded or read again. Answers are read off the main thread, and timestamps much faster. Photos are decoded in the background, the journal's small ones at the size they're shown, and kept rather than downloaded each time they appear. The menu bar is redrawn only when it changes
+
 ## v1.5.1 — 2026-12-17
 - Includes everything in v1.5.0 below, whose release didn't build, so this is the first release with correction suggestions
 - Faster server, with the same answers as before: with a year of readings, everything an app fetches after a new reading takes about 45 ms to work out instead of 375, and the meal list 4 ms instead of 250 when nothing changed. Recent readings and finished meals are kept in memory, and the database connection stays open

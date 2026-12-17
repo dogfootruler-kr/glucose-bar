@@ -16,10 +16,19 @@ final class GlucoseStore: ObservableObject {
     @Published var state: ServerState?
     @Published var stats: StatsResponse?
     @Published var fetchError: String?
-    @Published var meals: [Meal] = []
-    @Published var sessions: [Exercise] = []
+    @Published var meals: [Meal] = [] {
+        didSet { mealsById = Dictionary(meals.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+    }
+    @Published var sessions: [Exercise] = [] {
+        didSet { sessionsById = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+    }
     /// Meals, insulin and exercise from the last 30 days (and exercise planned ahead), oldest first.
-    @Published var entries: [GlucoseEvent] = []
+    @Published var entries: [GlucoseEvent] = [] {
+        didSet { entriesById = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+    }
+    private var mealsById: [Int: Meal] = [:]
+    private var sessionsById: [Int: Exercise] = [:]
+    private var entriesById: [Int: GlucoseEvent] = [:]
     @Published var summary: Summary?
     @Published var aiAvailable = false
     @Published var generatingSummary = false
@@ -29,11 +38,6 @@ final class GlucoseStore: ObservableObject {
 
     let alerts = AlertManager()
     private let defaults = UserDefaults.standard
-    private let decoder: JSONDecoder = {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
-    }()
 
     init() {
         defaults.register(defaults: SettingDefaults.values)
@@ -48,11 +52,18 @@ final class GlucoseStore: ObservableObject {
     func refresh() async {
         do {
             let hours = max(defaults.integer(forKey: "chartHours"), 3)
-            state = try await get("/glucose?hours=\(hours)&high=\(targetHigh)&low=\(targetLow)&target=\(defaults.integer(forKey: "doseTarget"))")
-            stats = try await get("/stats?low=\(targetLow)&high=\(targetHigh)")
-            meals = try await get("/meals?days=30&low=\(targetLow)&high=\(targetHigh)")
-            entries = try await get("/events?hours=720")
-            sessions = (try? await get("/exercise?days=30&low=\(targetLow)")) ?? []  // older servers don't have it
+            let low = targetLow, high = targetHigh, target = defaults.integer(forKey: "doseTarget")
+            // All at once; each is kept in the same order as before, so a failure leaves the later ones as they were.
+            async let newState: ServerState = get("/glucose?hours=\(hours)&high=\(high)&low=\(low)&target=\(target)")
+            async let newStats: StatsResponse = get("/stats?low=\(low)&high=\(high)")
+            async let newMeals: [Meal] = get("/meals?days=30&low=\(low)&high=\(high)")
+            async let newEntries: [GlucoseEvent] = get("/events?hours=720")
+            async let newSessions: [Exercise]? = try? get("/exercise?days=30&low=\(low)")  // older servers don't have it
+            state = try await newState
+            stats = try await newStats
+            meals = try await newMeals
+            entries = try await newEntries
+            sessions = await newSessions ?? []
             aiAvailable = state?.aiAvailable ?? false
             if Date().timeIntervalSince(lastSummaryFetch) > 600 { await refreshSummary() }
             fetchError = nil
@@ -182,11 +193,11 @@ final class GlucoseStore: ObservableObject {
     func deleteEvent(_ id: Int) async {
         var req = URLRequest(url: URL(string: "/events/\(id)", relativeTo: Self.server)!)
         req.httpMethod = "DELETE"
-        _ = try? await URLSession.shared.data(for: req)
+        _ = try? await Server.session.data(for: req)
         await refresh()
     }
 
-    func entry(_ id: Int) -> GlucoseEvent? { entries.first { $0.id == id } }
+    func entry(_ id: Int) -> GlucoseEvent? { entriesById[id] }
 
     /// Meals from the last 30 days to log again, newest first, one per description.
     var previousMeals: [GlucoseEvent] {
@@ -197,14 +208,13 @@ final class GlucoseStore: ObservableObject {
         }
     }
 
-    /// A photo saved with an entry (its server path).
+    /// A photo saved with an entry (its server path), at full size.
     func photo(_ path: String) async -> NSImage? {
-        guard let url = URL(string: path, relativeTo: Self.server),
-              let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
-        return NSImage(data: data)
+        guard let url = URL(string: path, relativeTo: Self.server) else { return nil }
+        return await Server.photo(url)
     }
-    func meal(_ id: Int) -> Meal? { meals.first { $0.id == id } }
-    func exerciseImpact(_ id: Int) -> ExerciseImpact? { sessions.first { $0.id == id }?.impact }
+    func meal(_ id: Int) -> Meal? { mealsById[id] }
+    func exerciseImpact(_ id: Int) -> ExerciseImpact? { sessionsById[id]?.impact }
 
     func doseSuggestion(carbs: Double) async throws -> DoseSuggestion {
         try await fetch("/dose?carbs=\(carbs)&target=\(defaults.integer(forKey: "doseTarget"))&low=\(targetLow)")
@@ -232,38 +242,20 @@ final class GlucoseStore: ObservableObject {
                        body: EstimateRequest(photo: photoJPEG?.base64EncodedString(), mediaType: "image/jpeg", text: text))
     }
 
-    struct ServerError: LocalizedError, Decodable {
-        let error: String
-        var errorDescription: String? { error }
-    }
+    private func url(_ path: String) -> URL { URL(string: path, relativeTo: Self.server)! }
 
-    private func send<B: Encodable, T: Decodable>(_ method: String, _ path: String, body: B) async throws -> T {
-        var req = URLRequest(url: URL(string: path, relativeTo: Self.server)!)
-        req.httpMethod = method
-        req.timeoutInterval = 180
-        req.setValue("application/json", forHTTPHeaderField: "content-type")
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        req.httpBody = try encoder.encode(body)
-        let (data, response) = try await URLSession.shared.data(for: req)
-        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-            throw (try? decoder.decode(ServerError.self, from: data)) ?? ServerError(error: "Server error \(http.statusCode)")
-        }
-        return try decoder.decode(T.self, from: data)
+    private func send<B: Encodable & Sendable, T: Decodable & Sendable>(_ method: String, _ path: String, body: B) async throws -> T {
+        try await Server.send(method, url(path), body: body)
     }
 
     /// GET that turns the server's {"error": ...} replies into errors.
-    private func fetch<T: Decodable>(_ path: String) async throws -> T {
-        let (data, response) = try await URLSession.shared.data(from: URL(string: path, relativeTo: Self.server)!)
-        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-            throw (try? decoder.decode(ServerError.self, from: data)) ?? ServerError(error: "Server error \(http.statusCode)")
-        }
-        return try decoder.decode(T.self, from: data)
+    private func fetch<T: Decodable & Sendable>(_ path: String) async throws -> T {
+        try await Server.get(url(path), checked: true)
     }
 
-    private func get<T: Decodable>(_ path: String) async throws -> T {
-        let (data, _) = try await URLSession.shared.data(from: URL(string: path, relativeTo: Self.server)!)
-        return try decoder.decode(T.self, from: data)
+    /// GET, re-using the last answer when the server says nothing changed.
+    private func get<T: Decodable & Sendable>(_ path: String) async throws -> T {
+        try await Server.getIfChanged(url(path))
     }
 
     // MARK: derived values
@@ -322,7 +314,7 @@ final class GlucoseStore: ObservableObject {
         guard panel.runModal() == .OK, let dest = panel.url else { return }
         Task {
             do {
-                let (data, _) = try await URLSession.shared.data(from: URL(string: "/export.csv", relativeTo: Self.server)!)
+                let (data, _) = try await Server.session.data(from: url("/export.csv"))
                 try data.write(to: dest)
             } catch {
                 fetchError = "Export failed: \(error.localizedDescription)"

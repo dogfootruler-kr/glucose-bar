@@ -8,7 +8,7 @@ struct Reading: Decodable {
     let timestamp: Date
 }
 
-struct Point: Decodable, Identifiable {
+struct Point: Decodable, Identifiable, Equatable {
     let mgdl: Int
     let timestamp: Date
     var id: Date { timestamp }

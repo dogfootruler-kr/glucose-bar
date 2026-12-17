@@ -251,7 +251,7 @@ struct EntryIcon: View {
 
     var body: some View {
         if entry.isMeal, let photo = entry.photo, let url = URL(string: photo, relativeTo: GlucoseStore.server) {
-            AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { Color.secondary.opacity(0.15) }
+            ServerPhoto(url: url, points: size) { Color.secondary.opacity(0.15) }
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
         } else {
@@ -333,7 +333,7 @@ struct EntryDetail: View {
 
     @ViewBuilder private var header: some View {
         if entry.isMeal, let photo = entry.photo, let url = URL(string: photo, relativeTo: GlucoseStore.server) {
-            AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { Color.secondary.opacity(0.1) }
+            ServerPhoto(url: url) { Color.secondary.opacity(0.1) }
                 .frame(height: 170)
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -513,5 +513,32 @@ struct EntryDetail: View {
         case "tooMuch": "arrow.down.circle.fill"
         default: "clock"
         }
+    }
+}
+
+/// A saved photo, loaded and decoded in the background. With `points`, decoded only as large as a square
+/// of that size needs. Shows the photo it showed last at once while checking it's still the same.
+struct ServerPhoto<Placeholder: View>: View {
+    let url: URL
+    var points: CGFloat?
+    @ViewBuilder var placeholder: () -> Placeholder
+    @Environment(\.displayScale) private var scale
+    @State private var loaded: (url: URL, image: NSImage)?
+
+    private var pixels: Int? { points.map { Int(($0 * scale).rounded(.up)) } }
+
+    var body: some View {
+        ZStack {
+            if let image = loaded.flatMap({ $0.url == url ? $0.image : nil }) ?? Server.shownPhoto(url, pixels: pixels) {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: url) { await load() }
+    }
+
+    private func load() async {
+        if let image = await Server.photo(url, pixels: pixels) { loaded = (url, image) } else { loaded = nil }
     }
 }
