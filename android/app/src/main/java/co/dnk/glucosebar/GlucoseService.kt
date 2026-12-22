@@ -123,7 +123,7 @@ class GlucoseService : Service() {
             val time = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault())
             val lines = buildList {
                 val hit = data.headingLow(settings)
-                val in30 = data.in30
+                val in30 = data.in30(settings)
                 when {
                     hit != null -> add("Heading low: ${settings.format(hit.second)} around ${time.format(hit.first)}")
                     in30 != null -> add("About ${settings.format(in30)} in 30 min")
@@ -132,7 +132,7 @@ class GlucoseService : Service() {
                 Alerts.snoozedUntil?.let { add("Alerts off until ${time.format(it)}") }
             }
             val builder = Notification.Builder(context, Alerts.READING_CHANNEL)
-                .setSmallIcon(statusIcon(context, r?.let { settings.format(it.mgdl) } ?: "--"))
+                .setSmallIcon(statusIcon(context, r?.takeIf { !data.restored || !data.isStale(settings) }?.let { settings.format(it.mgdl) } ?: "--"))
                 .setContentTitle(if (r == null) "No reading yet" else "${data.title(settings)} ${settings.unit}")
                 .setContentText(lines.joinToString(" · ").ifEmpty { null })
                 .setColor(rangeColor(data.range(settings)))

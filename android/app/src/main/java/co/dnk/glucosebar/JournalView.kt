@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,7 +64,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -143,7 +147,7 @@ fun JournalView(nav: Nav) {
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
             item {
-                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Filter.entries.forEach { f ->
                         FilterChip(filter == f, { filter = f; if (f != Filter.Meals) order = Order.Date }, { Text(f.label) })
                     }
@@ -156,6 +160,9 @@ fun JournalView(nav: Nav) {
                         Modifier.padding(32.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            if (data.entries.isNotEmpty() && visible.isEmpty()) {
+                item { Text("Nothing here in the last 30 days.", Modifier.padding(32.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             if (order == Order.Date) {
                 days.forEach { (day, entries) ->
@@ -228,8 +235,8 @@ fun EntryRow(data: Data, settings: Settings, entry: GlucoseEvent, modifier: Modi
         EntryIcon(entry, if (compact) 32.dp else 40.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(entry.title, maxLines = 1, style = MaterialTheme.typography.bodyLarge)
-            Text(details, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+            Text(details, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (entry.isExercise && data.exerciseImpact(entry.id)?.lowAfter != null) {
             Icon(Icons.Filled.Warning, "Went low after", Modifier.size(18.dp), tint = Palette.low)
@@ -279,7 +286,7 @@ fun Photo(path: String, modifier: Modifier, small: Boolean = false) {
 @Composable
 fun ScoreBadge(score: Int, complete: Boolean = true, size: Dp = 32.dp) {
     val color = if (score >= 80) Palette.ok else if (score >= 50) Palette.high else Palette.low
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size).clearAndSetSemantics { contentDescription = "Food score $score of 100" }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val stroke = size.toPx() * 0.11f
             val inset = stroke / 2
@@ -305,7 +312,7 @@ fun EntryDetailScreen(nav: Nav, id: Int) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(entry?.title ?: "Entry", maxLines = 1) },
+                title = { Text(entry?.title ?: "Entry", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(nav.back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     if (entry != null) {
@@ -317,7 +324,8 @@ fun EntryDetailScreen(nav: Nav, id: Int) {
         },
     ) { padding ->
         if (entry == null) {
-            Text("It may have been deleted, or is older than 30 days.", Modifier.padding(padding).padding(24.dp))
+            if (data.state == null) Text("Loading…", Modifier.padding(padding).padding(24.dp))
+            else Text("It may have been deleted, or is older than 30 days.", Modifier.padding(padding).padding(24.dp))
             return@Scaffold
         }
         Column(
@@ -374,13 +382,18 @@ private fun EntryDetail(data: Data, settings: Settings, entry: GlucoseEvent) {
 /** Glucose around the entry: 4 hours after a meal or dose; for exercise, up to 12 hours after it ends, when delayed lows show up. */
 @Composable
 private fun ResponseChart(data: Data, settings: Settings, entry: GlucoseEvent) {
-    val start = entry.timestamp.minusSeconds(30 * 60)
-    val end = if (!entry.isExercise) entry.timestamp.plusSeconds(4 * 3600)
-    else minOf(entry.end.plusSeconds(12 * 3600), maxOf(Instant.now(), entry.end.plusSeconds(3600)))
-    val readings by produceState(emptyList<Point>(), entry.id, entry.timestamp) { value = Store.readings(start, end) }
-    val nearby = data.entries.filter { it.end >= start && it.timestamp <= end }
-    GlucoseChart(readings, start, end, settings, events = nearby, highlight = entry.id,
-        low = if (entry.isExercise) data.exerciseImpact(entry.id)?.lowAfter else null, height = 170.dp)
+    val start = remember(entry) { entry.timestamp.minusSeconds(30 * 60) }
+    val end = remember(entry, data.reading) {
+        if (!entry.isExercise) entry.timestamp.plusSeconds(4 * 3600)
+        else minOf(entry.end.plusSeconds(12 * 3600), maxOf(Instant.now(), entry.end.plusSeconds(3600)))
+    }
+    // Fetched again with each new reading while the response is still going on.
+    val latest = data.reading?.timestamp?.let { minOf(it, end) }
+    val readings by produceState<List<Point>?>(null, start, end, latest) { value = Store.readings(start, end) ?: value.orEmpty() }
+    val nearby = remember(data.entries, start, end) { data.entries.filter { it.end >= start && it.timestamp <= end } }
+    GlucoseChart(readings.orEmpty(), start, end, settings, events = nearby, highlight = entry.id,
+        low = if (entry.isExercise) data.exerciseImpact(entry.id)?.lowAfter else null, height = 170.dp,
+        emptyText = if (readings == null) "Loading…" else "No readings")
 }
 
 @Composable

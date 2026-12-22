@@ -88,7 +88,7 @@ class Widget : AppWidgetProvider() {
             })
             if (layout == Layout.Large) {
                 val hit = data.headingLow(settings)
-                val in30 = data.in30
+                val in30 = data.in30(settings)
                 views.setTextViewText(R.id.forecast, when {
                     hit != null -> "Heading low: ${settings.format(hit.second)} around ${formatTime(hit.first)}"
                     in30 != null -> "About ${settings.format(in30)} in 30 min"

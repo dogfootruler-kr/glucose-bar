@@ -1,0 +1,2 @@
+HSPLco/dnk/glucosebar/**->**(**)**
+Lco/dnk/glucosebar/**;

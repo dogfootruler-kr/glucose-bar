@@ -453,6 +453,10 @@ fun formatDelta(delta: Int, mmol: Boolean): String {
 
 fun formatUnits(u: Double): String = if (u == Math.rint(u)) "${u.toInt()}" else "%.1f".format(Locale.ROOT, u)
 
+/** An amount as typed ("22", "4.5" or "4,5"); null when it isn't a number from 0 to `max`. */
+fun parseAmount(text: String, max: Double): Double? =
+    text.trim().replace(',', '.').takeIf { it.matches(Regex("""\d*\.?\d*""")) }?.toDoubleOrNull()?.takeIf { it <= max }
+
 fun formatMinutes(m: Double): String {
     val total = m.roundToInt()
     return if (total < 60) "$total min" else "${total / 60} h" + if (total % 60 > 0) " ${total % 60} min" else ""

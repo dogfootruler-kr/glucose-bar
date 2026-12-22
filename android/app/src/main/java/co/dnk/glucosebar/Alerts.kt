@@ -106,9 +106,10 @@ object Alerts {
     @Synchronized
     fun evaluate(context: Context, data: Data, settings: Settings) {
         val now = Instant.now()
+        val current = if (data.restored) data.copy(state = null) else data  // only alert on what the server says now
         val active = activeAlerts(
-            data.reading, data.state?.forecast, data.postExercise, data.isStale(settings, now), data.staleSince, settings, now,
-            correction = data.state?.correction,
+            current.reading, current.state?.forecast, current.postExercise, current.isStale(settings, now), current.staleSince, settings, now,
+            correction = current.state?.correction,
         )
         for (alert in throttle.due(active, now, settings.alertsEnabled, isSnoozed)) {
             post(context, alert.condition.ordinal + 100, alert.title, alert.body, urgent = alert.condition.urgent)

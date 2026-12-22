@@ -9,7 +9,7 @@ import android.net.Uri
 import android.text.format.DateFormat
 import android.text.format.DateUtils
 import android.util.Base64
-import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,19 +18,26 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -52,6 +59,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -59,17 +67,22 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,10 +90,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -90,11 +113,15 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -116,43 +143,72 @@ private suspend fun mealPhoto(source: ImageDecoder.Source): MealPhoto? = withCon
 }
 
 /** Adds a meal, insulin or exercise entry, or changes an existing one. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EntryEditor(nav: Nav, id: Int?) {
+    if (id == null) return EntryForm(nav, null)
+    val data by Store.data.collectAsState()
+    // Kept as it was when editing started. After Android closed the app, it's there once the entries are loaded.
+    val opened = remember(id) { arrayOfNulls<GlucoseEvent>(1) }
+    val existing = opened[0] ?: data.entry(id)?.also { opened[0] = it }
+    if (existing != null) EntryForm(nav, existing)
+    else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Loading…") }
+}
+
+/** What to say when saving failed. If the answer got lost, the entry may be there, and adding it again would log a dose twice. */
+fun saveProblem(e: IOException): String {
+    val neverSent = e is ServerError || e is ConnectException || e is UnknownHostException || e is NoRouteToHostException ||
+        e.message.orEmpty().startsWith("failed to connect", ignoreCase = true)
+    return if (neverSent) "Not saved: ${e.message}" else "The server didn't answer, so this may have been saved. Check the journal before trying again."
+}
+
+private val EstimateSaver = Saver<MealEstimate?, String>(
+    save = { it?.let { e -> Store.json.encodeToString(MealEstimate.serializer(), e) } },
+    restore = { Store.json.decodeFromString(MealEstimate.serializer(), it) },
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EntryForm(nav: Nav, existing: GlucoseEvent?) {
     val data by Store.data.collectAsState()
     val settings by Store.settings.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val existing = remember(id) { id?.let { data.entry(it) } }
 
-    var kind by remember { mutableStateOf(existing?.kind ?: "meal") }
-    var time by remember { mutableStateOf(existing?.timestamp ?: Instant.now()) }
-    var note by remember { mutableStateOf(existing?.note.orEmpty()) }
+    // Saveable, so an entry being written survives Android closing the app in the background, as it may with the camera open.
+    var kind by rememberSaveable { mutableStateOf(existing?.kind ?: "meal") }
+    var time by rememberSaveable { mutableStateOf(existing?.timestamp ?: Instant.now()) }
+    var timeChanged by rememberSaveable { mutableStateOf(false) }
+    var note by rememberSaveable { mutableStateOf(existing?.note.orEmpty()) }
     // meal
     var photo by remember { mutableStateOf<MealPhoto?>(null) }
-    var keepsPhoto by remember { mutableStateOf(existing?.photo != null) }
-    var carbs by remember { mutableStateOf(existing?.carbs?.let { formatUnits(it) }.orEmpty()) }
-    var estimate by remember { mutableStateOf(existing?.estimate) }
+    var photoSaved by rememberSaveable { mutableStateOf(false) }
+    val photoFile = remember { File(context.cacheDir, "photos/draft.jpg").apply { parentFile?.mkdirs() } }
+    var keepsPhoto by rememberSaveable { mutableStateOf(existing?.photo != null) }
+    var carbs by rememberSaveable { mutableStateOf(existing?.carbs?.let { formatUnits(it) }.orEmpty()) }
+    var estimate by rememberSaveable(stateSaver = EstimateSaver) { mutableStateOf(existing?.estimate) }
     var estimating by remember { mutableStateOf(false) }
     // insulin
-    var units by remember { mutableStateOf(existing?.units ?: 1.0) }
-    var insulinType by remember { mutableStateOf(existing?.insulinType ?: "rapid") }
+    var units by rememberSaveable { mutableStateOf(existing?.units ?: 1.0) }
+    var unitsEdited by rememberSaveable { mutableStateOf(existing != null) }
+    var insulinType by rememberSaveable { mutableStateOf(existing?.insulinType ?: "rapid") }
     // exercise
-    var activity by remember { mutableStateOf(existing?.exerciseActivity ?: Activity.Walk) }
-    var minutes by remember { mutableStateOf(existing?.minutes ?: 30.0) }
-    var intensity by remember { mutableStateOf(existing?.intensity ?: "moderate") }
+    var activity by rememberSaveable { mutableStateOf(existing?.exerciseActivity ?: Activity.Walk) }
+    var minutes by rememberSaveable { mutableStateOf(existing?.minutes ?: 30.0) }
+    var intensity by rememberSaveable { mutableStateOf(existing?.intensity ?: "moderate") }
     // insulin logged together with a new meal
     var suggestion by remember { mutableStateOf<DoseSuggestion?>(null) }
+    var suggestionCarbs by remember { mutableStateOf<Double?>(null) }  // what the suggestion is for
     var suggestionError by remember { mutableStateOf<String?>(null) }
     var checkingHistory by remember { mutableStateOf(false) }
     var historyError by remember { mutableStateOf<String?>(null) }
-    var logDose by remember { mutableStateOf(false) }
-    var doseUnits by remember { mutableStateOf(0.0) }
-    var doseEdited by remember { mutableStateOf(false) }
+    var logDose by rememberSaveable { mutableStateOf(false) }
+    var doseUnits by rememberSaveable { mutableStateOf(0.0) }
+    var doseEdited by rememberSaveable { mutableStateOf(false) }
 
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
 
     val isMeal = kind == "meal"
     val isExercise = kind == "exercise"
@@ -161,25 +217,65 @@ fun EntryEditor(nav: Nav, id: Int?) {
     val latest = Instant.now().plusSeconds(if (isExercise) 6 * 3600L else 3600L)
     // Suggestions are for eating now, so they're hidden when logging something from earlier.
     val suggestsDose = existing == null && isMeal && abs(Duration.between(time, Instant.now()).toMinutes()) < 30
-    val canSave = !saving && when (kind) {
-        "meal" -> carbsValue != null || note.isNotBlank() || photo != null || keepsPhoto
-        "exercise" -> minutes > 0
-        else -> units > 0
+    val logsDose = existing == null && isMeal && logDose
+    /** Why it can't be saved yet. */
+    val missing = when (kind) {
+        "meal" -> when {
+            carbsValue == null && note.isBlank() && photo == null && !keepsPhoto -> "Add a description, carbs or a photo."
+            carbsValue == null && carbs.isNotBlank() -> "Carbs should be a number."
+            logsDose && doseUnits <= 0 -> "Set the insulin units, or turn off “Also log rapid insulin”."
+            else -> null
+        }
+        "exercise" -> if (minutes > 0) null else "Set how long it lasted."
+        else -> if (units > 0) null else "Set the units, up to ${MAX_UNITS.toInt()}."
+    }
+    val canSave = !saving && missing == null
+    val changed = timeChanged || photo != null || note.trim() != existing?.note.orEmpty() || estimate != existing?.estimate ||
+        carbs != existing?.carbs?.let { formatUnits(it) }.orEmpty() || keepsPhoto != (existing?.photo != null) ||
+        (unitsEdited && units != (existing?.units ?: 1.0)) || insulinType != (existing?.insulinType ?: "rapid") || logDose ||
+        activity != (existing?.exerciseActivity ?: Activity.Walk) || minutes != (existing?.minutes ?: 30.0) ||
+        intensity != (existing?.intensity ?: "moderate")
+    // A save that has started finishes even if you leave.
+    fun leave() { if (changed && !saving) confirmDiscard = true else nav.back() }
+    BackHandler(changed && !saving) { confirmDiscard = true }
+    val open = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) { onDispose { open.set(false) } }
+
+    /** Takes a new photo, keeping a copy in case Android closes the app. */
+    fun take(p: MealPhoto?) {
+        photo = p
+        photoSaved = false
+        if (p != null) scope.launch {
+            val written = withContext(Dispatchers.IO) { runCatching { photoFile.writeBytes(Base64.decode(p.jpeg, Base64.NO_WRAP)) }.isSuccess }
+            if (photo === p) photoSaved = written
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (photoSaved && photo == null) mealPhoto(ImageDecoder.createSource(photoFile))?.let { if (photo == null) photo = it }
     }
 
     LaunchedEffect(kind) { if (time > latest) time = Instant.now() }
     LaunchedEffect(suggestsDose, carbsValue, note, estimate?.description) {
         checkingHistory = false
         historyError = null
+        if (suggestionCarbs != carbsValue) {
+            // The old suggestion was for other carbs, so it mustn't show, or be logged, while the new one is worked out.
+            suggestion = null
+            suggestionError = null
+            suggestionCarbs = null
+            if (!doseEdited) doseUnits = 0.0
+        }
         if (!suggestsDose || carbsValue == null || carbsValue <= 0) return@LaunchedEffect
         delay(400) // typing
         try {
             val s = Store.doseSuggestion(carbsValue)
             suggestion = s
+            suggestionCarbs = carbsValue
             suggestionError = null
             if (!doseEdited) doseUnits = s.units
         } catch (e: IOException) {
             suggestion = null
+            suggestionCarbs = null
             suggestionError = e.message
             return@LaunchedEffect
         }
@@ -201,7 +297,8 @@ fun EntryEditor(nav: Nav, id: Int?) {
     fun save() {
         saving = true
         error = null
-        scope.launch {
+        val dose = if (logsDose) doseUnits else 0.0
+        Store.scope.launch(Dispatchers.Main) {  // not the screen's scope: leaving halfway mustn't lose the insulin of a meal
             try {
                 val body = EventBody(
                     timestamp = time,
@@ -225,18 +322,19 @@ fun EntryEditor(nav: Nav, id: Int?) {
                         "exercise" -> body.copy(kind = kind, activity = activity.raw, minutes = minutes, intensity = intensity)
                         else -> body.copy(kind = kind, units = units, insulinType = insulinType)
                     })
-                    if (isMeal && logDose && doseUnits > 0) {
+                    if (dose > 0) {
                         // The meal is saved by now, so a failure here mustn't leave the screen open to add it again.
                         try {
-                            Store.addEvent(EventBody(kind = "insulin", timestamp = time, units = doseUnits, insulinType = "rapid"))
+                            Store.addEvent(EventBody(kind = "insulin", timestamp = time, units = dose, insulinType = "rapid"))
                         } catch (e: IOException) {
-                            Toast.makeText(context, "Meal saved, but the insulin wasn't: ${e.message}", Toast.LENGTH_LONG).show()
+                            Store.toast("The meal was saved. Insulin: ${saveProblem(e)}")
                         }
                     }
                 }
-                nav.back()
+                if (open.get()) nav.back()
             } catch (e: IOException) {
-                error = e.message
+                val message = saveProblem(e)
+                if (open.get()) error = message else Store.toast(message)
             } finally {
                 saving = false
             }
@@ -247,16 +345,21 @@ fun EntryEditor(nav: Nav, id: Int?) {
         topBar = {
             TopAppBar(
                 title = { Text(if (existing == null) "New entry" else "Edit ${kind}") },
-                navigationIcon = { IconButton(nav.back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel") } },
-                actions = {
-                    if (saving) CircularProgressIndicator(Modifier.size(20.dp).padding(end = 4.dp), strokeWidth = 2.dp)
-                    TextButton(::save, enabled = canSave) { Text(if (existing == null) "Add" else "Save") }
-                },
+                navigationIcon = { IconButton(::leave) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel") } },
             )
+        },
+        bottomBar = {
+            val label = when {
+                existing != null -> "Save changes"
+                isMeal -> "Add meal" + if (logsDose && doseUnits > 0) " and ${formatUnits(doseUnits)} u rapid" else ""
+                isExercise -> if (time > Instant.now()) "Plan exercise" else "Add exercise"
+                else -> "Add ${formatUnits(units)} u ${if (insulinType == "long") "long-acting" else "rapid"}"
+            }
+            SaveBar(label, error, missing, saving, canSave, ::save)
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (existing == null) {
@@ -269,26 +372,26 @@ fun EntryEditor(nav: Nav, id: Int?) {
                             note = meal.note.orEmpty()
                             carbs = meal.carbs?.let { formatUnits(it) }.orEmpty()
                             estimate = meal.estimate
-                            photo = null
+                            take(null)
                             error = null
                             meal.photo?.let { path ->
                                 scope.launch {
                                     val bytes = Store.photoData(path) ?: return@launch
                                     val p = mealPhoto(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)))
-                                    if (note == meal.note.orEmpty() && photo == null) photo = p
+                                    if (note == meal.note.orEmpty() && photo == null) take(p)
                                 }
                             }
                         }
                     }
-                    PhotoWell(photo?.image, if (keepsPhoto) existing?.photo else null, onPhoto = { photo = it }) {
-                        photo = null
+                    PhotoWell(photo?.image, if (keepsPhoto) existing?.photo else null, onPhoto = { take(it) }) {
+                        take(null)
                         keepsPhoto = false
                     }
                     OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Description") },
-                        placeholder = { Text("e.g. Kimchi jjigae with rice") })
+                        placeholder = { Text("e.g. Kimchi jjigae with rice") }, keyboardOptions = sentences)
                     OutlinedTextField(carbs, { carbs = it }, Modifier.fillMaxWidth(), label = { Text("Carbs") },
                         suffix = { Text("g") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done))
                     EstimateSection(data.aiAvailable, estimating, estimate, enabled = photo != null || note.isNotBlank()) {
                         estimating = true
                         error = null
@@ -308,18 +411,23 @@ fun EntryEditor(nav: Nav, id: Int?) {
                 }
                 "exercise" -> {
                     ActivityPicker(activity) { activity = it }
-                    Stepper("Duration", "${formatUnits(minutes)} min", { minutes = maxOf(0.0, minutes - 5) }, { minutes = minOf(600.0, minutes + 5) })
+                    AmountField("Duration", "min", minutes, 5.0, 600.0) { minutes = it }
                     Segmented(intensities.map { it to it.capitalizedFirst() }, intensity) { intensity = it }
                     Caption(listOfNotNull(activity.example(intensity)?.let { "${it.capitalizedFirst()}." }, intensityInfo(intensity)).joinToString(" "))
                     OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Note") }, placeholder = { Text("Optional") })
                 }
                 else -> {
-                    Segmented(listOf("rapid" to "Rapid-acting", "long" to "Long-acting"), insulinType) { insulinType = it }
-                    Stepper("Units", "${formatUnits(units)} u", { units = maxOf(0.0, units - 0.5) }, { units = minOf(100.0, units + 0.5) })
+                    Segmented(listOf("rapid" to "Rapid-acting", "long" to "Long-acting"), insulinType) {
+                        insulinType = it
+                        // Long-acting is usually the same every day, so start from the last one.
+                        if (!unitsEdited) units = if (it == "long") data.recentUnits("long").firstOrNull() ?: 1.0 else 1.0
+                    }
+                    RecentUnits(remember(data.entries, insulinType) { data.recentUnits(insulinType) }, units) { units = it; unitsEdited = true }
+                    AmountField("Units", "u", units, 0.5, MAX_UNITS) { units = it; unitsEdited = true }
                     OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Note") }, placeholder = { Text("Optional") })
                 }
             }
-            TimeRow(if (isExercise) "Starts" else "Time", time, latest) { time = it }
+            TimeRow(if (isExercise) "Starts" else "Time", time, latest) { time = it; timeChanged = true }
             if (isExercise && time > Instant.now()) Caption("Planned: dose suggestions and low alerts will allow for it.")
 
             if (isMeal && existing == null) {
@@ -350,25 +458,25 @@ fun EntryEditor(nav: Nav, id: Int?) {
                     Switch(logDose, { logDose = it })
                 }
                 if (logDose) {
-                    Stepper("Units", "${formatUnits(doseUnits)} u",
-                        { doseUnits = maxOf(0.0, doseUnits - 0.5); doseEdited = true },
-                        { doseUnits = minOf(50.0, doseUnits + 0.5); doseEdited = true })
+                    AmountField("Units", "u", doseUnits, 0.5, 50.0) { doseUnits = it; doseEdited = true }
                 }
                 if (suggestsDose && (carbsValue ?: 0.0) > 0 && suggestion != null) {
                     Caption("An estimate from your own logs, not medical advice. Check it against what your diabetes team has told you.")
-                }
-            }
-            error?.let {
-                Row {
-                    Icon(Icons.Filled.Warning, null, Modifier.size(18.dp), tint = Palette.low)
-                    Spacer(Modifier.width(6.dp))
-                    Text(it, color = Palette.low)
                 }
             }
             if (existing != null) {
                 OutlinedButton({ confirmDelete = true }) { Text("Delete…", color = MaterialTheme.colorScheme.error) }
             }
         }
+    }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text(if (existing == null) "Discard this entry?" else "Discard your changes?") },
+            text = { Text("It hasn't been saved.") },
+            confirmButton = { TextButton({ confirmDiscard = false; nav.back() }) { Text("Discard", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton({ confirmDiscard = false }) { Text("Keep editing") } },
+        )
     }
     if (confirmDelete && existing != null) {
         AlertDialog(
@@ -388,6 +496,46 @@ fun EntryEditor(nav: Nav, id: Int?) {
     }
 }
 
+private val sentences = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
+
+/** The button that saves, always in reach above the keyboard and saying what it will log, with any problem right above it. */
+@Composable
+private fun SaveBar(label: String, error: String?, missing: String?, saving: Boolean, enabled: Boolean, onSave: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(
+            Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (error != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Warning, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.width(6.dp))
+                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+            } else if (missing != null) {
+                Caption(missing)
+            }
+            Button(onSave, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = enabled) {
+                if (saving) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                }
+                Text(label)
+            }
+        }
+    }
+}
+
+/** Doses logged lately, to pick with a tap instead of stepping to them. */
+@Composable
+private fun RecentUnits(recent: List<Double>, selected: Double, onPick: (Double) -> Unit) {
+    if (recent.isEmpty()) return
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Recent", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        recent.forEach { u -> FilterChip(u == selected, { onPick(u) }, { Text("${formatUnits(u)} u") }) }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
@@ -404,10 +552,67 @@ fun <T> Segmented(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> 
 fun Stepper(label: String, value: String, minus: () -> Unit, plus: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        OutlinedButton(minus, Modifier.size(44.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("−") }
-        Text(value, Modifier.width(88.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.SemiBold)
-        OutlinedButton(plus, Modifier.size(44.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("+") }
+        StepButton("−", "Less: $label", minus)
+        Text(value, Modifier.width(92.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.SemiBold)
+        StepButton("+", "More: $label", plus)
     }
+}
+
+private const val MAX_UNITS = 100.0
+
+/** An amount to type, or to change with − and +. While what's typed isn't an amount up to `max`, it counts as 0. */
+@Composable
+private fun AmountField(label: String, unit: String, value: Double, step: Double, max: Double, onChange: (Double) -> Unit) {
+    var typed by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(formatUnits(value))) }
+    // The value also changes from outside (a step, a recent dose, a new suggestion): then that's what shows.
+    val shown = if ((parseAmount(typed.text, max) ?: 0.0) == value) typed else TextFieldValue(formatUnits(value))
+    val interactions = remember { MutableInteractionSource() }
+    val focused by interactions.collectIsFocusedAsState()
+    val current by rememberUpdatedState(shown)
+    LaunchedEffect(focused) {
+        // Typing replaces the amount instead of adding digits to it.
+        if (focused) typed = current.copy(selection = TextRange(0, current.text.length))
+    }
+    val focus = LocalFocusManager.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        StepButton("−", "Less: $label") { onChange(maxOf(0.0, value - step)) }
+        OutlinedTextField(
+            shown, { typed = it; onChange(parseAmount(it.text, max) ?: 0.0) },
+            Modifier.padding(horizontal = 8.dp).width(116.dp).semantics { contentDescription = label },
+            suffix = { Text(unit) }, singleLine = true, isError = parseAmount(shown.text, max) == null,
+            textStyle = LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }), interactionSource = interactions,
+        )
+        StepButton("+", "More: $label") { onChange(minOf(max, value + step)) }
+    }
+}
+
+/** One step for a tap, and repeated steps while held. */
+@Composable
+private fun StepButton(text: String, description: String, step: () -> Unit) {
+    val current by rememberUpdatedState(step)
+    val haptics = LocalHapticFeedback.current
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    var repeated by remember { mutableStateOf(false) }
+    LaunchedEffect(pressed) {
+        if (!pressed) return@LaunchedEffect
+        repeated = false
+        delay(450)
+        repeated = true
+        while (true) {
+            current()
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+            delay(130)
+        }
+    }
+    OutlinedButton(
+        { if (repeated) repeated = false else current() },  // letting go after holding isn't one more step
+        Modifier.size(48.dp).semantics { contentDescription = description },
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp), interactionSource = interactions,
+    ) { Text(text, Modifier.clearAndSetSemantics {}) }
 }
 
 @Composable
@@ -567,7 +772,7 @@ private fun DoseSuggestionView(s: DoseSuggestion, carbs: Double, settings: Setti
                 historyError != null -> Caption(historyError)
             }
             Text(if (expanded) "Hide how it's worked out" else "How it's worked out",
-                color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { expanded = !expanded })
+                color = MaterialTheme.colorScheme.primary, modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 8.dp))
             if (expanded) {
                 Step("${carbs.toInt()} g at 1 u per ${formatUnits(s.periodCarbRatio)} g (${s.period})", s.carbUnits)
                 s.glucose?.let {

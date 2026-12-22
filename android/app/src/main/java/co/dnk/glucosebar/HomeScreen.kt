@@ -2,7 +2,7 @@ package co.dnk.glucosebar
 
 import android.content.Intent
 import android.net.Uri
-import android.text.format.DateUtils
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,19 +45,31 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
@@ -70,6 +82,15 @@ import java.time.format.DateTimeFormatter
 fun HomeScreen(nav: Nav) {
     val data by Store.data.collectAsState()
     val settings by Store.settings.collectAsState()
+    ReportDrawnWhen { data.reading != null }  // startup is over once the reading shows
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+    val now = currentTime()
+    fun refresh() {
+        if (refreshing) return
+        refreshing = true
+        scope.launch { try { Store.refresh(full = true) } finally { refreshing = false } }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -84,34 +105,63 @@ fun HomeScreen(nav: Nav) {
             FloatingActionButton({ nav.open(Screen.Entry()) }) { Icon(Icons.Filled.Add, "Log a meal, insulin or exercise") }
         },
     ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Current(data, settings)
-            Chart(data, settings)
-            StatTiles(data, settings)
-            InfoRows(data, settings)
-            Recent(data, settings, nav)
-            (data.fetchError ?: data.state?.error)?.let {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Warning, null, Modifier.size(16.dp), tint = Palette.low)
-                    Spacer(Modifier.width(6.dp))
-                    Text(it, color = Palette.low, style = MaterialTheme.typography.bodySmall)
-                }
+        PullToRefreshBox(refreshing, ::refresh, Modifier.fillMaxSize().padding(padding)) {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Problem(data, refreshing, ::refresh, nav)
+                Current(data, settings, now)
+                Chart(data, settings, now)
+                StatTiles(data, settings)
+                InfoRows(data, settings, now)
+                Recent(data, settings, nav)
+                HorizontalDivider()
+                Menu(data, nav, now)
+                Spacer(Modifier.height(72.dp))
             }
-            HorizontalDivider()
-            Menu(data, nav)
-            Spacer(Modifier.height(72.dp))
         }
     }
 }
 
+/** The time, updated twice a minute while the screen shows, so ages and countdowns are right even when no new data comes. */
 @Composable
-private fun Current(data: Data, settings: Settings) {
+private fun currentTime(): Instant {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    return produceState(Instant.now(), lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                value = Instant.now()
+                delay(30_000)
+            }
+        }
+    }.value
+}
+
+/** Why there's no new data, above the reading so it isn't missed, with what to do about it. */
+@Composable
+private fun Problem(data: Data, refreshing: Boolean, retry: () -> Unit, nav: Nav) {
+    val message = data.fetchError ?: data.state?.error ?: return
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().background(scheme.errorContainer, RoundedCornerShape(12.dp)).padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Warning, null, Modifier.size(18.dp), tint = scheme.onErrorContainer)
+        Spacer(Modifier.width(10.dp))
+        Text(message, Modifier.weight(1f).padding(vertical = 14.dp), color = scheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
+        if (data.fetchError != null && data.reading == null) {
+            TextButton({ nav.open(Screen.Settings) }) { Text("Settings", color = scheme.onErrorContainer) }
+        }
+        TextButton(retry, enabled = !refreshing) { Text("Retry", color = scheme.onErrorContainer) }
+    }
+}
+
+@Composable
+private fun Current(data: Data, settings: Settings, now: Instant) {
     val r = data.reading
     if (r == null) {
-        Text("No reading yet", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
+        Text(if (data.fetchError == null && data.state == null) "Loading…" else "No reading yet", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
         return
     }
     val color = Palette.of(data.range(settings))
@@ -127,12 +177,11 @@ private fun Current(data: Data, settings: Settings) {
             }
         }
         Text(
-            "Measured ${DateUtils.getRelativeTimeSpanString(r.timestamp.toEpochMilli(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}" +
-                if (data.isStale(settings)) " ⚠︎" else "",
+            "Measured ${ago(r.timestamp, now)}" + if (data.isStale(settings)) " ⚠︎" else "",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         val hit = data.headingLow(settings)
-        val in30 = data.in30
+        val in30 = data.in30(settings)
         if (hit != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                     Icon(Icons.Filled.Warning, null, Modifier.size(16.dp), tint = Palette.low)
@@ -150,7 +199,7 @@ private fun Current(data: Data, settings: Settings) {
 
 /** History, 30-minute forecast, meal/insulin/exercise markers (and exercise planned soon). */
 @Composable
-private fun Chart(data: Data, settings: Settings) {
+private fun Chart(data: Data, settings: Settings, now: Instant) {
     val scope = rememberCoroutineScope()
     val hours = settings.chartHours
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -168,18 +217,34 @@ private fun Chart(data: Data, settings: Settings) {
                 ) { Text("${h}h") }
             }
         }
-        val now = Instant.now()
-        val start = now.minusSeconds(hours * 3600L)
-        val points = data.history(hours.toDouble())
-        val forecast = data.state?.forecast?.points.orEmpty()
-        val events = data.events.filter { it.end >= start }
-        val planned = events.filter { it.isPlanned && it.timestamp <= now.plusSeconds(minOf(hours * 900L, 3 * 3600L)) }
-        val end = maxOf(forecast.lastOrNull()?.timestamp ?: now, (planned.maxOfOrNull { it.timestamp } ?: Instant.EPOCH).plusSeconds(600))
-        GlucoseChart(points, start, end, settings, forecast = forecast, events = events.filter { it.timestamp <= end })
-        val first = points.firstOrNull()
-        if (hours > 12 && first != null && first.timestamp > start.plusSeconds(1800)) {
+        // Worked out again only for new data or as time passes, so the chart isn't redrawn for anything else.
+        val w = remember(data.state, data.fetchError, settings, now) { ChartWindow.of(data, settings, now) }
+        GlucoseChart(w.points, w.start, w.end, settings, Modifier.semantics { contentDescription = w.description },
+            forecast = w.forecast, events = w.events)
+        val first = w.points.firstOrNull()
+        if (hours > 12 && first != null && first.timestamp > w.start.plusSeconds(1800)) {
             Text("History builds up from the first time the server ran.",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** What the home chart shows: the last hours, the forecast, and entries including exercise planned soon. */
+private class ChartWindow(
+    val points: List<Point>, val start: Instant, val end: Instant, val forecast: List<Point>, val events: List<GlucoseEvent>, val description: String,
+) {
+    companion object {
+        fun of(data: Data, settings: Settings, now: Instant): ChartWindow {
+            val hours = settings.chartHours
+            val start = now.minusSeconds(hours * 3600L)
+            val points = data.history(hours.toDouble())
+            val forecast = data.forecast(settings)?.points.orEmpty()
+            val events = data.events.filter { it.end >= start }
+            val planned = events.filter { it.isPlanned && it.timestamp <= now.plusSeconds(minOf(hours * 900L, 3 * 3600L)) }
+            val end = maxOf(now, forecast.lastOrNull()?.timestamp ?: now, (planned.maxOfOrNull { it.timestamp } ?: Instant.EPOCH).plusSeconds(600))
+            val description = "Glucose over the last $hours hours" + if (points.isEmpty()) ": no readings" else
+                ": lowest ${settings.format(points.minOf { it.mgdl })}, highest ${settings.format(points.maxOf { it.mgdl })} ${settings.unit}"
+            return ChartWindow(points, start, end, forecast, events.filter { it.timestamp <= end }, description)
         }
     }
 }
@@ -207,9 +272,9 @@ private fun StatTile(title: String, today: String?, week: String?, modifier: Mod
 }
 
 @Composable
-private fun InfoRows(data: Data, settings: Settings) {
-    val (rapid, long) = data.insulinToday()
-    val (exercised, next) = data.exerciseToday()
+private fun InfoRows(data: Data, settings: Settings, now: Instant) {
+    val (rapid, long) = remember(data.entries, now) { data.insulinToday() }
+    val (exercised, next) = remember(data.entries, now) { data.exerciseToday() }
     val post = data.postExercise
     val sensorEnds = data.sensorEnds(settings)
     val dayTime = DateTimeFormatter.ofPattern("EEE HH:mm").withZone(ZoneId.systemDefault())
@@ -222,7 +287,7 @@ private fun InfoRows(data: Data, settings: Settings) {
         }
         post?.let { InfoRow(Icons.Filled.NotificationsActive, "Low alerts come earlier", "until ${formatTime(it.until)}") }
         sensorEnds?.let { ends ->
-            val left = Duration.between(Instant.now(), ends)
+            val left = Duration.between(now, ends)
             val text = if (left.isNegative) "Sensor expired" else "Sensor ends in " +
                 (if (left.toDays() > 0) "${left.toDays()}d " else "") + "${left.toHoursPart()}h"
             InfoRow(Icons.Filled.Sensors, text, dayTime.format(ends),
@@ -245,19 +310,19 @@ private fun InfoRow(icon: ImageVector, text: String, value: String, color: Color
 private fun Recent(data: Data, settings: Settings, nav: Nav) {
     val recent = data.entries.filter { (it.isMeal || it.isExercise) && !it.isPlanned }.takeLast(3).reversed()
     if (recent.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column {
         Text("Recent", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         recent.forEach { entry ->
-            EntryRow(data, settings, entry, compact = true, modifier = Modifier.clickable { nav.open(Screen.Detail(entry.id)) })
+            EntryRow(data, settings, entry, compact = true, modifier = Modifier.clickable { nav.open(Screen.Detail(entry.id)) }.padding(vertical = 4.dp))
         }
     }
 }
 
 @Composable
-private fun Menu(data: Data, nav: Nav) {
+private fun Menu(data: Data, nav: Nav, now: Instant) {
     val context = LocalContext.current
-    Alerts.snoozeChanges.collectAsState().value
-    val snoozedUntil = Alerts.snoozedUntil
+    val snoozes by Alerts.snoozeChanges.collectAsState()
+    val snoozedUntil = remember(now, snoozes) { Alerts.snoozedUntil }
     Column {
         MenuRow(Icons.AutoMirrored.Filled.List, "Journal") { nav.open(Screen.Journal) }
         if (data.summary != null || data.aiAvailable) {

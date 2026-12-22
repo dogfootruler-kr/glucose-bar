@@ -49,8 +49,15 @@ import java.time.format.FormatStyle
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val timeFormat = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault())
-fun formatTime(t: Instant): String = timeFormat.format(t)
+private val timeFormat = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+/** In the phone's time zone as it is now: the app keeps running while travelling. */
+fun formatTime(t: Instant): String = timeFormat.format(t.atZone(ZoneId.systemDefault()))
+
+/** "just now", "5 min ago", "2 h 10 min ago". */
+fun ago(t: Instant, now: Instant): String {
+    val minutes = Duration.between(t, now).toMinutes()
+    return if (minutes < 1) "just now" else "${formatMinutes(minutes.toDouble())} ago"
+}
 
 /**
  * Glucose over a time window with the target band, an optional forecast (dotted), meal/insulin/exercise markers and
@@ -69,6 +76,7 @@ fun GlucoseChart(
     highlight: Int? = null,
     low: ExerciseImpact.Low? = null,
     height: Dp = 180.dp,
+    emptyText: String = "No readings",
 ) {
     val measurer = rememberTextMeasurer()
     val colors = MaterialTheme.colorScheme
@@ -162,7 +170,7 @@ fun GlucoseChart(
         }
         TouchedValue(points, events, start, span, maxValue, topSpace, settings)
         if (points.isEmpty()) {
-            Text("No readings", Modifier.align(Alignment.Center), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            Text(emptyText, Modifier.align(Alignment.Center), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         }
     }
 }
@@ -190,14 +198,31 @@ private fun TouchedValue(
     Box(Modifier.fillMaxSize()) {
         Canvas(
             Modifier.fillMaxSize().onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }.pointerInput(Unit) {
+                // Sideways, or after holding still for a moment, the finger moves over the chart; up or down scrolls the page.
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     touchX = down.position.x
-                    do {
-                        val event = awaitPointerEvent()
-                        event.changes.firstOrNull()?.let { touchX = it.position.x; it.consume() }
-                    } while (event.changes.any { it.pressed })
-                    touchX = null
+                    var reading = false
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if (!reading) {
+                                val moved = change.position - down.position
+                                val held = change.uptimeMillis - down.uptimeMillis > viewConfiguration.longPressTimeoutMillis
+                                if (change.isConsumed) break
+                                if (abs(moved.x) > viewConfiguration.touchSlop && abs(moved.x) > abs(moved.y)) reading = true
+                                else if (abs(moved.y) > viewConfiguration.touchSlop) break
+                                else if (held) reading = true
+                            }
+                            if (reading) {
+                                touchX = change.position.x
+                                change.consume()
+                            }
+                        }
+                    } finally {
+                        touchX = null
+                    }
                 }
             },
         ) {

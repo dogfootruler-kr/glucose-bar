@@ -3,6 +3,16 @@
 Each release needs a section here, headed `## vX.Y.Z`, before its tag is pushed: the release
 workflow publishes that section as the release notes and stops if it's missing.
 
+## v1.6.0 — unreleased
+Android app:
+- Amounts can be typed: tap the units (or the exercise minutes) and enter the number, hold − or + to change it quickly, or tap one of your recent doses. A new long-acting entry starts at your last long-acting dose
+- One large button at the bottom, above the keyboard, saves the entry and says what it will log, such as "Add meal and 5 u rapid"; problems show right above it
+- Changing the carbs no longer leaves the previous dose suggestion on screen, or in the dose to log, while the new one is worked out
+- An entry you're writing isn't lost: leaving asks first, and it survives Android closing the app in the background (such as while taking a photo). If the server's answer gets lost while saving, the app says the entry may have been saved, so a dose isn't logged twice
+- Opens with the last readings and journal, also without a connection, and only downloads what changed; meal photos are kept on the phone. Saved and deleted entries show at once
+- Pull down to refresh; connection problems show at the top with a Retry button; the page scrolls when you swipe up or down over the chart; the journal keeps its place and filter when you come back to it
+- The reading's age keeps counting while the server can't be reached, an old forecast is no longer shown, and times follow the phone's time zone while travelling
+
 ## v1.5.2 — 2026-12-17
 - Mac app, faster with the same answers as before: everything is fetched at once instead of one after the other over connections kept open, with compressed answers, and what hasn't changed isn't downloaded or read again. Answers are read off the main thread, and timestamps much faster. Photos are decoded in the background, the journal's small ones at the size they're shown, and kept rather than downloaded each time they appear. The menu bar is redrawn only when it changes
 

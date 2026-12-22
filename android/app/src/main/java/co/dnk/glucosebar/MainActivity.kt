@@ -20,6 +20,8 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -27,35 +29,60 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 /** The screens, in a simple back stack. */
+@Serializable
 sealed interface Screen {
-    data object Home : Screen
-    data class Entry(val id: Int? = null) : Screen
-    data object Journal : Screen
-    data class Detail(val id: Int) : Screen
-    data object Summary : Screen
-    data object Settings : Screen
+    @Serializable data object Home : Screen
+    @Serializable data class Entry(val id: Int? = null) : Screen
+    @Serializable data object Journal : Screen
+    @Serializable data class Detail(val id: Int) : Screen
+    @Serializable data object Summary : Screen
+    @Serializable data object Settings : Screen
 }
 
+/** A screen in the back stack; the key tells two of the same screen apart, and names what the screen remembers. */
+@Serializable
+data class Page(val key: Int, val screen: Screen)
+
 class MainActivity : ComponentActivity() {
-    private val stack = mutableStateListOf<Screen>(Screen.Home)
+    private val stack = mutableStateListOf(Page(0, Screen.Home))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Android may close the app in the background (while taking a meal photo, say): come back to the same screen.
+        val saved = savedInstanceState?.getString(STACK)?.let { runCatching { Json.decodeFromString<List<Page>>(it) }.getOrNull() }
+        if (!saved.isNullOrEmpty()) {
+            stack.clear()
+            stack.addAll(saved)
+        }
         if (savedInstanceState == null) open(intent)
         setContent {
             GlucoseTheme {
                 BackHandler(stack.size > 1) { back() }
-                val nav = Nav(::push, ::back)
-                when (val screen = stack.last()) {
-                    Screen.Home -> HomeScreen(nav)
-                    is Screen.Entry -> EntryEditor(nav, screen.id)
-                    Screen.Journal -> JournalView(nav)
-                    is Screen.Detail -> EntryDetailScreen(nav, screen.id)
-                    Screen.Summary -> SummaryView(nav)
-                    Screen.Settings -> SettingsView(nav)
+                val nav = remember { Nav(::push, ::back) }
+                // Keeps what the screens below remember (scroll position, filters) for when you come back to them.
+                val holder = rememberSaveableStateHolder()
+                val page = stack.last()
+                holder.SaveableStateProvider(page.key) {
+                    when (val screen = page.screen) {
+                        Screen.Home -> HomeScreen(nav)
+                        is Screen.Entry -> EntryEditor(nav, screen.id)
+                        Screen.Journal -> JournalView(nav)
+                        is Screen.Detail -> EntryDetailScreen(nav, screen.id)
+                        Screen.Summary -> SummaryView(nav)
+                        Screen.Settings -> SettingsView(nav)
+                    }
+                }
+                val keys = stack.map { it.key }
+                val known = remember { mutableSetOf<Int>() }
+                LaunchedEffect(keys) {
+                    (known - keys.toSet()).forEach { holder.removeState(it) }
+                    known.clear()
+                    known.addAll(keys)
                 }
                 FirstRun()
             }
@@ -77,6 +104,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STACK, Json.encodeToString(stack.toList()))
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         open(intent)
@@ -89,15 +121,22 @@ class MainActivity : ComponentActivity() {
             "settings" -> Screen.Settings
             else -> return
         }
+        if (stack.last().screen == screen) return  // "Log" while an entry is being written keeps it
+        val home = stack.first()
         stack.clear()
-        stack.addAll(listOf(Screen.Home, screen))
+        stack.add(home)
+        push(screen)
     }
 
-    private fun push(screen: Screen) = stack.add(screen)
+    private fun push(screen: Screen) {
+        if (stack.last().screen != screen) stack.add(Page(stack.maxOf { it.key } + 1 + pushes++, screen))  // a double tap opens it once
+    }
+    private var pushes = 0
     private fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) else finish() }
 
     companion object {
         private const val EXTRA_SCREEN = "screen"
+        private const val STACK = "stack"
         private val screens = listOf(null, "log", "summary", "settings")
 
         /** Opens the app, optionally on one screen ("log", "summary" or "settings"). */
