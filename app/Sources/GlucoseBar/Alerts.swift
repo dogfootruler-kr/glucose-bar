@@ -2,7 +2,7 @@ import Foundation
 import UserNotifications
 
 /// Posts macOS notifications for low/high/fast-drop/no-data, repeating every 20 minutes while a condition lasts.
-/// For a few hours after moderate or hard exercise, heading-low alerts come earlier.
+/// During exercise, and for a few hours after it when moderate or hard, heading-low alerts come earlier.
 @MainActor
 final class AlertManager: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     enum Condition: String, CaseIterable { case low, high, fastDrop, predictedLow, stale, correction }
@@ -59,7 +59,8 @@ final class AlertManager: NSObject, ObservableObject, UNUserNotificationCenterDe
                 active[.fastDrop] = ("Dropping fast: \(value)", "Glucose is falling quickly.")
             }
             if defaults.bool(forKey: "alertPredictedLow"), active[.low] == nil, active[.fastDrop] == nil {
-                let because = postExercise.map { " Alerting earlier after your \($0.label)." } ?? ""
+                let when = postExercise?.inProgress == true ? "during" : "after"
+                let because = postExercise.map { " Alerting earlier \(when) your \($0.label)." } ?? ""
                 if let hit = forecast?.crossing(below: lowLimit),
                    hit.date.timeIntervalSinceNow <= Double(postExercise?.lookahead ?? 20) * 60 {
                     let mins = max(1, Int(hit.date.timeIntervalSinceNow / 60))
@@ -67,7 +68,7 @@ final class AlertManager: NSObject, ObservableObject, UNUserNotificationCenterDe
                                              "Projected to reach \(formatGlucose(hit.mgdl, mmol: mmol)) in about \(mins) min (\(hit.date.formatted(date: .omitted, time: .shortened))).\(because)")
                 } else if raise > 0, r.mgdl <= lowLimit, (forecast?.slope ?? 0) < 0 {
                     // Already below the raised threshold, so the forecast can't cross it.
-                    active[.predictedLow] = ("Falling after exercise: \(value)", "Glucose is still dropping.\(because)")
+                    active[.predictedLow] = ("Falling \(when) exercise: \(value)", "Glucose is still dropping.\(because)")
                 }
             }
         }

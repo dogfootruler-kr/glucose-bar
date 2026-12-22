@@ -58,6 +58,13 @@ class DataTest {
         dir.deleteRecursively()
     }
 
+    @Test fun recentSessionsAreOneOfEachKind() {
+        fun e(id: Int, minutes: Double, intensity: String = "moderate", activity: String = "walk") =
+            GlucoseEvent(id, now.minusSeconds(86_400L * (10 - id)), "exercise", activity = activity, minutes = minutes, intensity = intensity)
+        val list = Data(entries = listOf(e(1, 30.0, activity = "run"), e(2, 45.0), e(3, 43.0), e(4, 45.0, "hard"), e(5, 2.0))).recentSessions()
+        assertEquals(listOf("hard" to 45.0, "moderate" to 45.0, "moderate" to 30.0), list.map { it.intensity to it.minutes })
+    }
+
     @Test fun typedAmounts() {
         assertEquals(22.0, parseAmount("22", 100.0)!!, 0.0)
         assertEquals(4.5, parseAmount(" 4,5", 100.0)!!, 0.0)

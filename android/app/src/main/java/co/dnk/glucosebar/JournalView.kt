@@ -226,6 +226,7 @@ fun EntryRow(data: Data, settings: Settings, entry: GlucoseEvent, modifier: Modi
             "exercise" -> {
                 if (entry.isPlanned) add(0, "Planned")
                 entry.intensity?.let { add(it.capitalizedFirst()) }
+                entry.source?.app?.let { add(it) }
                 entry.note?.let { add(it) }
             }
             else -> entry.note?.let { add(it) }
@@ -462,6 +463,15 @@ private fun ExerciseFacts(data: Data, settings: Settings, entry: GlucoseEvent) {
     }
     Facts {
         Fact("Intensity", entry.intensity?.capitalizedFirst() ?: "–")
+        entry.source?.takeIf { it.kind == "import" }?.let { s ->
+            Fact("Recorded by", s.app ?: "Another app")
+            s.heartRate?.let { Fact("Average heart rate", "$it bpm") }
+            s.meters?.let { Fact("Distance", "%.1f km".format(it / 1000.0)) }
+            when (s.basis) {
+                "heartRate" -> Caption("The intensity is estimated from your heart rate. Edit the entry if it felt different.")
+                "speed" -> Caption("The intensity is estimated from the speed. Edit the entry if it felt different, such as with an incline.")
+            }
+        }
         if (entry.isPlanned) {
             Caption("Planned. Dose suggestions and low alerts allow for it, and how glucose responds shows here once it's done.")
         } else if (impact != null) {

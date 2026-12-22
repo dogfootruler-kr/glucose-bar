@@ -118,8 +118,9 @@ function Update-Glucose {
     } elseif ($State.post -and (Get-Time $State.post.until) -gt (Get-Date).ToUniversalTime() -and
               $mgdl -le ($Config.alertLow + [int]$State.post.raise) -and
               (($null -ne $State.slope -and $State.slope -lt 0) -or ($null -ne $r.delta -and [int]$r.delta -lt 0))) {
-        # For a few hours after moderate or hard exercise, alert while falling towards the low threshold.
-        Send-Alert 'postExercise' "Falling after exercise: $(Format-Glucose $mgdl) $unit $($r.arrow)" "Low alerts come earlier after your $($State.post.label)." 20
+        # During exercise, and for a few hours after it when moderate or hard, alert while falling towards the low threshold.
+        $when = if ($State.post.inProgress) { 'during' } else { 'after' }
+        Send-Alert 'postExercise' "Falling $when exercise: $(Format-Glucose $mgdl) $unit $($r.arrow)" "Low alerts come earlier $when your $($State.post.label)." 20
     } elseif ($mgdl -ge $Config.alertHigh) {
         Send-Alert 'high' "High: $(Format-Glucose $mgdl) $unit $($r.arrow)" 'Glucose is at or above your high alert.' 60
     }

@@ -140,6 +140,8 @@ final class GlucoseStore: ObservableObject {
         var photo: String?
         var mediaType: String?
         var estimate: MealEstimate?
+        /// Exercise that's starting now, so its length is a guess an imported workout may correct.
+        var started: Bool?
     }
 
     func addEvent(_ event: NewEvent) async throws {
@@ -233,6 +235,12 @@ final class GlucoseStore: ObservableObject {
 
     func doseSuggestion(carbs: Double) async throws -> DoseSuggestion {
         try await fetch("/dose?carbs=\(carbs)&target=\(defaults.integer(forKey: "doseTarget"))&low=\(targetLow)")
+    }
+
+    /// Where glucose is heading during a session starting at `start` (nil: now).
+    func exerciseCheck(_ s: Session, start: Date?) async throws -> ExerciseCheck {
+        try await fetch("/exercise/check?activity=\(s.activity.rawValue)&minutes=\(s.minutes)&intensity=\(s.intensity)&low=\(targetLow)"
+                        + (start.map { "&start=\($0.formatted(.iso8601))" } ?? ""))
     }
 
     struct DoseHistoryRequest: Encodable {

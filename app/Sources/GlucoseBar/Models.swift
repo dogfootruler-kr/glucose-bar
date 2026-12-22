@@ -49,6 +49,10 @@ struct GlucoseEvent: Decodable, Identifiable, Hashable {
     let activity: String?
     let minutes: Double?
     let intensity: String?
+    let source: Source?
+
+    /// Where exercise came from when it wasn't logged by hand: "started" in an app, or "import"ed from another one.
+    struct Source: Decodable, Hashable { let kind: String; let app: String?; let basis: String?; let heartRate: Int?; let meters: Int? }
 
     var isMeal: Bool { kind == "meal" }
     var isInsulin: Bool { kind == "insulin" }
@@ -326,12 +330,13 @@ struct Exercise: Decodable, Identifiable {
     let impact: ExerciseImpact?
 }
 
-/// Low alerts come earlier for a while after moderate or hard exercise.
+/// Low alerts come earlier during exercise, and for a while after it when moderate or hard.
 struct PostExercise: Decodable {
     let until: Date
     let label: String
     let raise: Int
     let lookahead: Int
+    let inProgress: Bool?
 }
 
 struct MealEstimate: Codable, Hashable {
@@ -356,10 +361,44 @@ struct SummaryResponse: Decodable {
     let aiAvailable: Bool
 }
 
+struct Session: Hashable {
+    let activity: Activity
+    let minutes: Double
+    let intensity: String
+}
+
+/// Where glucose is heading if a session is done, and carbs to take first if that's too low (see server/exercise.py).
+struct ExerciseCheck: Decodable, Sendable {
+    let available: Bool
+    /// Why not, when it isn't available.
+    let reason: String?
+    let glucose: Int?
+    let activeInsulin: Double?
+    let carbsOnBoard: Int?
+    let drop: Int?
+    let lowest: Int?
+    let lowestTimestamp: Date?
+    let keepAbove: Int?
+    let carbs: Int?
+    let learnedFrom: Int?
+    let alerts: [DoseAlert]?
+}
+
 extension [GlucoseEvent] {
     /// With an entry added, or replaced if it's there already, in order of time.
     func with(_ entry: GlucoseEvent) -> [GlucoseEvent] {
         (filter { $0.id != entry.id } + [entry]).sorted { $0.timestamp < $1.timestamp }
+    }
+
+    /// Sessions done lately, newest first and one of each kind, to log again with a click.
+    func recentSessions() -> [Session] {
+        var found: [Session] = []
+        for e in reversed().filter({ $0.isExercise && !$0.isPlanned && ($0.minutes ?? 0) >= 5 }).prefix(30) {
+            // An imported 43 min is the usual 45.
+            let s = Session(activity: e.exerciseActivity, minutes: ((e.minutes ?? 0) / 5).rounded() * 5, intensity: e.intensity ?? "moderate")
+            if !found.contains(s), found.count < 4 { found.append(s) }
+        }
+        return found
     }
 
     /// The doses of one type logged lately, newest first and without repeats, to log again with a click.

@@ -100,7 +100,12 @@ data class GlucoseEvent(
     val activity: String? = null,
     val minutes: Double? = null,
     val intensity: String? = null,
+    val source: Source? = null,
 ) {
+    /** Where exercise came from when it wasn't logged by hand: "started" in the app, or "import"ed from another one. */
+    @Serializable
+    data class Source(val kind: String, val app: String? = null, val basis: String? = null, val heartRate: Int? = null, val meters: Int? = null)
+
     val isMeal get() = kind == "meal"
     val isInsulin get() = kind == "insulin"
     val isExercise get() = kind == "exercise"
@@ -333,9 +338,42 @@ data class ExerciseImpact(
 @Serializable
 data class Exercise(val id: Int, val impact: ExerciseImpact? = null)
 
-/** Low alerts come earlier for a while after moderate or hard exercise. */
+/** Low alerts come earlier during exercise, and for a while after it when moderate or hard. */
 @Serializable
-data class PostExercise(val until: Time, val label: String, val raise: Int, val lookahead: Int)
+data class PostExercise(val until: Time, val label: String, val raise: Int, val lookahead: Int, val inProgress: Boolean = false)
+
+/** Where glucose is heading if a session is done, and carbs to take first if that's too low (see server/exercise.py). */
+@Serializable
+data class ExerciseCheck(
+    val available: Boolean,
+    /** Why not, when it isn't available. */
+    val reason: String? = null,
+    val glucose: Int = 0,
+    val activeInsulin: Double = 0.0,
+    val carbsOnBoard: Int = 0,
+    val drop: Int = 0,
+    val lowest: Int = 0,
+    val lowestTimestamp: Time? = null,
+    val keepAbove: Int = 0,
+    val carbs: Int = 0,
+    val learnedFrom: Int = 0,
+    val alerts: List<DoseAlert> = emptyList(),
+) {
+    val belowLow get() = alerts.any { it.kind == "belowLow" }
+}
+
+/** A workout another app recorded. activity is the server's, or "treadmill". */
+@Serializable
+data class ImportedSession(
+    val externalId: String, val app: String?, val timestamp: Time, val minutes: Double, val activity: String,
+    val heartRate: Double? = null, val meters: Double? = null,
+)
+
+@Serializable
+data class ImportRequest(val sessions: List<ImportedSession>)
+
+@Serializable
+data class ImportResult(val added: Int = 0, val updated: Int = 0)
 
 @Serializable
 data class MealEstimate(
@@ -405,6 +443,8 @@ data class EventBody(
     val mediaType: String? = null,
     val removePhoto: Boolean? = null,
     val estimate: MealEstimate? = null,
+    /** Exercise that's starting now, so its length is a guess an imported workout may correct. */
+    val started: Boolean? = null,
     /** Sent as `"carbs": null` to clear the carbs on an existing meal. */
     @kotlinx.serialization.Transient val clearCarbs: Boolean = false,
 )

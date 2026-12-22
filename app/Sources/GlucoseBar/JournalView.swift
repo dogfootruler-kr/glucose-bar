@@ -229,7 +229,7 @@ struct EntryRow: View {
             if meal?.exercise != nil { parts.append("with exercise") }
         case "exercise":
             if entry.isPlanned { parts.insert("Planned", at: 0) }
-            parts += [entry.intensity?.capitalized, entry.note].compactMap { $0 }
+            parts += [entry.intensity?.capitalized, entry.source?.app, entry.note].compactMap { $0 }
         default:
             if let note = entry.note { parts.append(note) }
         }
@@ -457,6 +457,15 @@ struct EntryDetail: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 fact("Intensity", entry.intensity?.capitalized ?? "–")
+                if let source = entry.source, source.kind == "import" {
+                    fact("Recorded by", source.app ?? "Another app")
+                    if let bpm = source.heartRate { fact("Average heart rate", "\(bpm) bpm") }
+                    if let meters = source.meters { fact("Distance", String(format: "%.1f km", Double(meters) / 1000)) }
+                    if let basis = source.basis {
+                        Text("The intensity is estimated from your \(basis == "speed" ? "speed" : "heart rate"). Edit the entry if it felt different.")
+                            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if entry.isPlanned {
                     Text("Planned. Dose suggestions and low alerts allow for it, and how glucose responds shows here once it's done.")
                         .font(.caption)

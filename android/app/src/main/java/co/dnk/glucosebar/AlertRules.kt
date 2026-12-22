@@ -18,7 +18,7 @@ enum class Condition {
 /** repeat: how often to post it again while it lasts (null: the usual 20 minutes). */
 data class Alert(val condition: Condition, val title: String, val body: String, val repeat: Duration? = null)
 
-/** What's wrong right now. For a few hours after moderate or hard exercise, heading-low alerts come earlier. */
+/** What's wrong right now. During exercise, and for a few hours after it when moderate or hard, heading-low alerts come earlier. */
 fun activeAlerts(
     reading: Reading?,
     forecast: Forecast?,
@@ -50,7 +50,7 @@ fun activeAlerts(
             add(Condition.FastDrop, "Dropping fast: $value", "Glucose is falling quickly.")
         }
         if (settings.alertPredictedLow && Condition.Low !in active && Condition.FastDrop !in active) {
-            val because = postExercise?.let { " Alerting earlier after your ${it.label}." } ?: ""
+            val because = postExercise?.let { " Alerting earlier ${if (it.inProgress) "during" else "after"} your ${it.label}." } ?: ""
             val hit = forecast?.crossingBelow(lowLimit)
             if (hit != null && Duration.between(now, hit.first) <= Duration.ofMinutes((postExercise?.lookahead ?: 20).toLong())) {
                 val mins = max(1, Duration.between(now, hit.first).toMinutes())
@@ -59,7 +59,7 @@ fun activeAlerts(
                     "Projected to reach ${settings.format(hit.second)} in about $mins min ($time).$because")
             } else if (raise > 0 && reading.mgdl <= lowLimit && (forecast?.slope ?: 0.0) < 0) {
                 // Already below the raised threshold, so the forecast can't cross it.
-                add(Condition.PredictedLow, "Falling after exercise: $value", "Glucose is still dropping.$because")
+                add(Condition.PredictedLow, "Falling ${if (postExercise?.inProgress == true) "during" else "after"} exercise: $value", "Glucose is still dropping.$because")
             }
         }
         // The server decides when a correction is worth suggesting (server/correction.py).

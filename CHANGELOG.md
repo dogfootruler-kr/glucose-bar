@@ -3,6 +3,12 @@
 Each release needs a section here, headed `## vX.Y.Z`, before its tag is pushed: the release
 workflow publishes that section as the release notes and stops if it's missing.
 
+## v1.7.0 — 2026-12-22
+- Before you exercise, the apps and web page show the lowest your glucose is expected to go, from the trend, carbs still digesting, insulin still active and what such sessions usually take off, and suggest fast carbs to consider first when that's too low. It's an estimate to check (see Exercise in the README)
+- Android 14 or later: workouts that your gym's app or watch saves in Health Connect are logged by themselves, with the intensity estimated from heart rate or speed. Turn it on in the settings, under Exercise. Workouts already in the log aren't added twice
+- Logging exercise asks whether you're starting now, done, or planning it, and your recent sessions can be picked with a tap. On Android, a session in progress shows on the home screen with where glucose is heading and a Stop button
+- Low alerts now also come a little earlier during light exercise, and say "during" instead of "after" while you're still exercising
+
 ## v1.6.0 — 2026-12-22
 Android app:
 - Amounts can be typed: tap the units (or the exercise minutes) and enter the number, hold − or + to change it quickly, or tap one of your recent doses. A new long-acting entry starts at your last long-acting dose

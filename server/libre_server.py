@@ -16,6 +16,10 @@ keeps every reading in a local SQLite database and serves it over HTTP.
   POST /meals/estimate        {photo?, mediaType?, text?} -> AI carb estimate
   GET /meals?days=30&high=180 meals with their glucose impact and how the insulin dose worked out
   GET /exercise?days=30&low=70 exercise with how glucose responded, during and in the 12 h after
+  GET /exercise/check?activity=walk&minutes=30&intensity=moderate&low=70&start=...
+                              where glucose is heading if you do it, and carbs to take first if that's too low
+  POST /exercise/import       workouts recorded by other apps {sessions: [{externalId, app?, timestamp, minutes,
+                              activity, heartRate?, meters?}]}; ones already in the log aren't added twice
   GET /dose?carbs=50&target=120&low=70&slow=0   rapid-insulin suggestion learned from the history
   GET /correction?high=180&low=70&target=120   whether to remind about a correction dose (also in /glucose)
   GET /basal?low=70           long-acting checks: last dose, fasting drift, share of the daily dose
@@ -113,14 +117,18 @@ def connect():
     conn.execute("""CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL,
         carbs REAL, units REAL, insulin_type TEXT, note TEXT, photo TEXT, estimate TEXT,
-        activity TEXT, minutes REAL, intensity TEXT, absorption REAL)""")
+        activity TEXT, minutes REAL, intensity TEXT, absorption REAL, source TEXT)""")
     columns = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
-    for col, kind in (("activity", "TEXT"), ("minutes", "REAL"), ("intensity", "TEXT"), ("absorption", "REAL")):
-        if col not in columns:  # databases from before exercise (or slow meals) were logged
+    for col, kind in (("activity", "TEXT"), ("minutes", "REAL"), ("intensity", "TEXT"), ("absorption", "REAL"), ("source", "TEXT")):
+        if col not in columns:  # databases from before exercise, slow meals or imports were logged
             conn.execute(f"ALTER TABLE events ADD COLUMN {col} {kind}")
     conn.execute("""CREATE TABLE IF NOT EXISTS summaries (
         id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL,
         period_start INTEGER NOT NULL, period_end INTEGER NOT NULL, text TEXT NOT NULL)""")
+    # Workouts from other apps, by that app's id for them. Kept when their entry is deleted, so it doesn't come back.
+    # event_id is NULL for ones another entry already covers; entry is what was last put in the log (JSON).
+    conn.execute("""CREATE TABLE IF NOT EXISTS imports (
+        external_id TEXT PRIMARY KEY, event_id INTEGER, entry TEXT)""")
     conn.execute("CREATE INDEX IF NOT EXISTS events_ts ON events (ts)")
     conn.commit()
     return conn
@@ -210,6 +218,8 @@ def event_json(r):
         # Photos left behind on another computer aren't offered (the row still names them).
         "photo": f"/photos/{r['id']}" if r["photo"] and os.path.exists(os.path.join(PHOTO_DIR, r["photo"])) else None,
         "estimate": json.loads(r["estimate"]) if r["estimate"] else None,
+        # {"kind": "started"} (begun in an app, so its length was a guess) or {"kind": "import", "app", "heartRate", "meters", "basis"}
+        "source": json.loads(r["source"]) if r["source"] else None,
     }
 
 
@@ -260,11 +270,12 @@ def add_event(body):
     absorption = absorption_of(body) if kind == "meal" else None
     with db() as conn:
         cur = conn.execute(
-            """INSERT INTO events (ts, kind, carbs, units, insulin_type, note, estimate, activity, minutes, intensity, absorption)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            """INSERT INTO events (ts, kind, carbs, units, insulin_type, note, estimate, activity, minutes, intensity, absorption, source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ts, kind, body.get("carbs"), body.get("units"), body.get("insulinType"), (body.get("note") or "").strip() or None,
              json.dumps(body["estimate"]) if body.get("estimate") else None,
-             body.get("activity"), body.get("minutes"), body.get("intensity"), absorption))
+             body.get("activity"), body.get("minutes"), body.get("intensity"), absorption,
+             json.dumps({"kind": "started"}) if kind == "exercise" and body.get("started") else None))
         eid = cur.lastrowid
         if body.get("photo"):
             save_photo(conn, eid, body)
@@ -317,6 +328,79 @@ def update_event(eid, body):
         row = conn.execute("SELECT * FROM events WHERE id = ?", (eid,)).fetchone()
     bump_events()
     return event_json(row)
+
+
+def import_exercise(body):
+    """Adds workouts other apps recorded; {"added", "updated"} counts. Sending the same ones again changes nothing.
+
+    One that overlaps an entry in the log is the same session (see exercise.same_session): it corrects the
+    entry's times, or is left out. One that was changed in the other app updates its entry, unless the entry
+    was edited since. One whose entry was deleted stays deleted.
+    """
+    items = body.get("sessions")
+    if not isinstance(items, list) or len(items) > 500:
+        raise ValueError("sessions must be a list of at most 500")
+    now = time.time()
+    added = updated = 0
+    fields = ("ts", "minutes", "activity", "intensity")
+    parsed = []
+    for s in items:
+        for key in ("minutes", "heartRate", "meters"):
+            v = s.get(key)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v < 1e7):
+                raise ValueError(f"{key} must be a number")
+        ext, minutes = str(s.get("externalId") or "")[:200], round(s.get("minutes") or 0)
+        if not ext or not s.get("timestamp"):
+            raise ValueError("each session needs an externalId and a timestamp")
+        ts = parse_time(s["timestamp"])
+        if not 5 <= minutes <= 600 or ts + minutes * 60 > now + 300:
+            continue   # too short to matter, a recording left running, or not over yet
+        activity, intensity, basis = exercise.judge(s.get("activity"), minutes, s.get("heartRate"), s.get("meters"))
+        source = {"kind": "import", "app": str(s.get("app") or "")[:60] or None, "basis": basis,
+                  "heartRate": round(s["heartRate"]) if s.get("heartRate") else None,
+                  "meters": round(s["meters"]) if s.get("meters") else None}
+        parsed.append((ext, {"ts": ts, "minutes": minutes, "activity": activity, "intensity": intensity}, source))
+    with db() as conn:
+        for ext, new, source in sorted(parsed, key=lambda p: p[1]["ts"]):
+            def write(eid, values):
+                conn.execute("UPDATE events SET ts = ?, minutes = ?, activity = ?, intensity = ?, source = ? WHERE id = ?",
+                             (*(values[k] for k in fields), json.dumps(source), eid))
+
+            def remember(eid, entry):
+                conn.execute("INSERT OR REPLACE INTO imports VALUES (?, ?, ?)", (ext, eid, json.dumps(entry)))
+            seen = conn.execute("SELECT * FROM imports WHERE external_id = ?", (ext,)).fetchone()
+            if seen:
+                before = json.loads(seen["entry"]) if seen["entry"] else None
+                row = conn.execute("SELECT * FROM events WHERE id = ?", (seen["event_id"],)).fetchone()
+                # Heart rate or distance can also arrive later than the workout itself.
+                changed = row and (before != new or row["source"] != json.dumps(source))
+                if before and changed and all(row[k] == before[k] for k in fields):
+                    write(row["id"], new)
+                    remember(row["id"], new)
+                    updated += 1
+                continue
+            near = conn.execute("SELECT * FROM events WHERE kind = 'exercise' AND ts BETWEEN ? AND ?",
+                                (new["ts"] - 600 * 60, new["ts"] + new["minutes"] * 60)).fetchall()
+            verdicts = [(exercise.same_session(new, e), e) for e in map(event_json, near)]
+            if any(v == "covered" for v, _ in verdicts):
+                remember(None, None)
+                continue
+            same = next((e for v, e in verdicts if v == "replace"), None)
+            if same:
+                # What it was and how hard it felt was chosen by hand, so only the times change.
+                entry = {**new, "activity": same["activity"], "intensity": same["intensity"]}
+                source["basis"] = None
+                write(same["id"], entry)
+                remember(same["id"], None)
+                updated += 1
+            else:
+                cur = conn.execute("INSERT INTO events (ts, kind, minutes, activity, intensity, source) VALUES (?, 'exercise', ?, ?, ?, ?)",
+                                   (new["ts"], new["minutes"], new["activity"], new["intensity"], json.dumps(source)))
+                remember(cur.lastrowid, new)
+                added += 1
+    if added or updated:
+        bump_events()
+    return {"added": added, "updated": updated}
 
 
 def delete_event(eid):
@@ -426,6 +510,32 @@ def exercise_with_impact(since_ts, low=70):
             done[e["id"]] = (len(readings), e["impact"])
         out.append(e)
     return out
+
+
+def exercise_check(activity, minutes, intensity, low, start=None, eid=None):
+    """exercise.outlook for a session starting at `start` (now if None), or {"available": False, "reason"}.
+    eid: its entry, when it's in the log already."""
+    now = int(time.time())
+    session = {"id": eid, "ts": start or now, "minutes": minutes, "activity": activity, "intensity": intensity}
+    exercise.validate(session, now)
+    dosing.validate_request(0, 120, low)
+
+    def no(reason):
+        return {"available": False, "reason": reason}
+    if session["ts"] > now + exercise.CHECK_AHEAD:
+        return no("Check again within an hour of starting: too much can change before then.")
+    if exercise.ends_at(session) <= now:
+        return no("This session is over.")
+    readings = history(now - 30 * 60)
+    if not readings or readings[-1][0] < now - 15 * 60:
+        return no("No recent glucose reading: check your glucose before you start.")
+    params, fx = fitted(low)
+    if not params:
+        return no("Log your rapid and long-acting insulin for a day or two to see where glucose is heading.")
+    fc = insights.forecast(readings)
+    out = exercise.outlook(session, params, fx, readings[-1][1], fc["slope"] if fc else None, events(now - 10 * 3600), now, low)
+    out["lowestTimestamp"] = iso(out.pop("lowestTs"))
+    return {"available": True, **out}
 
 
 def dose_suggestion(carbs, target, low, slow=False):
@@ -933,6 +1043,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/exercise":
             since = int(time.time() - float(q.get("days", 30)) * 86400)
             self._json(exercise_with_impact(since, int(q.get("low", 70))))
+        elif path == "/exercise/check":
+            try:
+                self._json(exercise_check(q.get("activity"), float(q.get("minutes", 30)), q.get("intensity"), int(q.get("low", TARGETS["low"])),
+                                          parse_time(q["start"]) if q.get("start") else None, _int(q, "id")))
+            except Exception as e:
+                self._json({"error": str(e)}, 400)
         elif path == "/correction":
             self._json(correction_status(_int(q, "high"), _int(q, "low"), _int(q, "target")))
         elif path == "/basal":
@@ -958,6 +1074,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/events":
                 self._json(add_event(self._body()), 201)
+            elif path == "/exercise/import":
+                self._json(import_exercise(self._body()))
             elif path == "/meals/estimate":
                 b = self._body()
                 self._json(ai.estimate_meal(b.get("photo"), b.get("mediaType") or "image/jpeg", b.get("text")))
@@ -1016,6 +1134,7 @@ def main():
         basal.configure(cfg.get("basal"))
         configure_targets(cfg.get("targets"))
         correction.configure(cfg.get("correctionAlerts"))
+        exercise.configure(cfg.get("exercise"))
     except ValueError as e:
         sys.exit(f"Config {CONFIG_PATH}: {e}")
     log(f"Rapid insulin: peak {dosing.INSULIN_PEAK:g} min, lasts {dosing.INSULIN_DIA:g} min; "

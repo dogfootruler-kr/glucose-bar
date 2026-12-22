@@ -195,6 +195,7 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?) {
     var activity by rememberSaveable { mutableStateOf(existing?.exerciseActivity ?: Activity.Walk) }
     var minutes by rememberSaveable { mutableStateOf(existing?.minutes ?: 30.0) }
     var intensity by rememberSaveable { mutableStateOf(existing?.intensity ?: "moderate") }
+    var plan by rememberSaveable { mutableStateOf("now") }  // a new session is starting "now", "done" or for "later"
     // insulin logged together with a new meal
     var suggestion by remember { mutableStateOf<DoseSuggestion?>(null) }
     var suggestionCarbs by remember { mutableStateOf<Double?>(null) }  // what the suggestion is for
@@ -212,6 +213,7 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?) {
 
     val isMeal = kind == "meal"
     val isExercise = kind == "exercise"
+    val startsNow = isExercise && existing == null && plan == "now"
     val carbsValue = carbs.replace(',', '.').toDoubleOrNull()
     // Exercise can be planned a few hours ahead; meals and insulin up to an hour.
     val latest = Instant.now().plusSeconds(if (isExercise) 6 * 3600L else 3600L)
@@ -254,7 +256,16 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?) {
         if (photoSaved && photo == null) mealPhoto(ImageDecoder.createSource(photoFile))?.let { if (photo == null) photo = it }
     }
 
-    LaunchedEffect(kind) { if (time > latest) time = Instant.now() }
+    LaunchedEffect(kind, plan, minutes) {
+        // Until a time is picked, it follows from what's being logged.
+        if (existing == null && !timeChanged) {
+            time = when {
+                !isExercise || plan == "now" -> Instant.now()
+                plan == "done" -> Instant.now().minusSeconds((minutes * 60).toLong())
+                else -> Instant.now().plusSeconds(30 * 60)
+            }
+        } else if (time > latest) time = Instant.now()
+    }
     LaunchedEffect(suggestsDose, carbsValue, note, estimate?.description) {
         checkingHistory = false
         historyError = null
@@ -319,7 +330,8 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?) {
                     Store.addEvent(when (kind) {
                         "meal" -> body.copy(kind = kind, carbs = carbsValue, estimate = estimate,
                             photo = photo?.jpeg, mediaType = photo?.let { "image/jpeg" })
-                        "exercise" -> body.copy(kind = kind, activity = activity.raw, minutes = minutes, intensity = intensity)
+                        "exercise" -> body.copy(kind = kind, activity = activity.raw, minutes = minutes, intensity = intensity,
+                            timestamp = if (startsNow) Instant.now() else time, started = true.takeIf { startsNow })
                         else -> body.copy(kind = kind, units = units, insulinType = insulinType)
                     })
                     if (dose > 0) {
@@ -352,7 +364,8 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?) {
             val label = when {
                 existing != null -> "Save changes"
                 isMeal -> "Add meal" + if (logsDose && doseUnits > 0) " and ${formatUnits(doseUnits)} u rapid" else ""
-                isExercise -> if (time > Instant.now()) "Plan exercise" else "Add exercise"
+                isExercise -> when (plan) { "now" -> "Start "; "done" -> "Add "; else -> "Plan " } +
+                    "${formatMinutes(minutes)} ${activity.label.lowercase()}"
                 else -> "Add ${formatUnits(units)} u ${if (insulinType == "long") "long-acting" else "rapid"}"
             }
             SaveBar(label, error, missing, saving, canSave, ::save)
@@ -410,6 +423,14 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?) {
                     }
                 }
                 "exercise" -> {
+                    if (existing == null) {
+                        RecentSessions(remember(data.entries) { data.recentSessions() }, activity, minutes, intensity) {
+                            activity = it.exerciseActivity
+                            minutes = it.minutes ?: minutes
+                            intensity = it.intensity ?: intensity
+                        }
+                        Segmented(listOf("now" to "Starting now", "done" to "Done", "later" to "Later"), plan) { plan = it; timeChanged = false }
+                    }
                     ActivityPicker(activity) { activity = it }
                     AmountField("Duration", "min", minutes, 5.0, 600.0) { minutes = it }
                     Segmented(intensities.map { it to it.capitalizedFirst() }, intensity) { intensity = it }
@@ -427,7 +448,10 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?) {
                     OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), label = { Text("Note") }, placeholder = { Text("Optional") })
                 }
             }
-            TimeRow(if (isExercise) "Starts" else "Time", time, latest) { time = it; timeChanged = true }
+            if (!startsNow) TimeRow(if (isExercise) "Started".takeIf { plan == "done" } ?: "Starts" else "Time", time, latest) { time = it; timeChanged = true }
+            if (isExercise && existing == null && plan != "done") {
+                ExerciseCheckCard(data, settings, activity, minutes, intensity, if (startsNow) null else time)
+            }
             if (isExercise && time > Instant.now()) Caption("Planned: dose suggestions and low alerts will allow for it.")
 
             if (isMeal && existing == null) {

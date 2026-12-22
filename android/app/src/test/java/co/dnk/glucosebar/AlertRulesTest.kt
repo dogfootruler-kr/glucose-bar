@@ -45,6 +45,8 @@ class AlertRulesTest {
         // Already under the raised limit, still falling.
         val falling = activeAlerts(reading(80), forecast(80, -0.5), post, false, now, settings, now, ZoneOffset.UTC)
         assertEquals("Falling after exercise: 80 →", falling.single().title)
+        val during = activeAlerts(reading(80), forecast(80, -0.5), post.copy(inProgress = true), false, now, settings, now, ZoneOffset.UTC)
+        assertEquals("Falling during exercise: 80 →", during.single().title)
     }
 
     @Test fun staleReplacesEverythingElse() {

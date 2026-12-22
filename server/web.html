@@ -147,6 +147,8 @@
       <input id="insNote" placeholder="Optional">
     </div>
     <div id="exerciseForm" style="display:none">
+      <div id="recentEx" class="recent small muted" style="margin:0 0 10px"></div>
+      <div class="seg" id="plan"><button data-plan="now" class="on">Starting now</button><button data-plan="done">Done</button><button data-plan="later">Later</button></div>
       <div class="row">
         <div><label for="activity">Activity</label><select id="activity"></select></div>
         <div><label for="intensity">Intensity</label><select id="intensity"><option value="light">Light</option><option value="moderate" selected>Moderate</option><option value="hard">Hard</option></select></div>
@@ -156,6 +158,7 @@
       <input id="minutes" type="number" inputmode="numeric" step="5" min="1" value="30">
       <label for="exNote">Note</label>
       <input id="exNote" placeholder="Optional">
+      <div id="exCheck" class="dose" style="display:none"></div>
     </div>
     <label for="time" id="timeLabel">Time</label>
     <input id="time" type="datetime-local">
@@ -310,7 +313,7 @@ function statBlock(id, s) {
 function renderForecast(fc, post) {
   const el = $('forecast'), lim = LOW + (post ? post.raise : 0);
   el.className = 'small'; el.textContent = '';
-  $('postEx').textContent = post ? `🔔 Low alerts come earlier until ${fmtTime(post.until)}, after your ${post.label}` : '';
+  $('postEx').textContent = post ? `🔔 Low alerts come earlier until ${fmtTime(post.until)}, ${post.inProgress ? 'during' : 'after'} your ${post.label}` : '';
   if (!fc) return;
   if (fc.slope < 0 && fc.from > lim) {
     const mins = (lim - fc.from) / fc.slope;
@@ -320,7 +323,7 @@ function renderForecast(fc, post) {
       return;
     }
   } else if (post && fc.slope < 0 && fc.from > LOW) {
-    el.className = 'small warn'; el.textContent = `⚠ Still falling after your ${post.label}`;
+    el.className = 'small warn'; el.textContent = `⚠ Falling ${post.inProgress ? 'during' : 'after'} your ${post.label}`;
     return;
   }
   const v = fc.points[fc.points.length - 1].mgdl;
@@ -362,6 +365,9 @@ function dayTotals(list) {
 function exerciseHTML(e, when, open, actions) {
   const i = (exercise.find(x => x.id === e.id) || {}).impact, facts = [];
   if (i && i.lowAfter) facts.push(`<b style="color:var(--low)">Went down to ${i.lowAfter.mgdl} at ${fmtTime(i.lowAfter.timestamp)}, ${fmtMin(i.lowAfter.minutesAfter)} after you finished.</b> Exercise can lower glucose for many hours.`);
+  const src = e.source && e.source.kind === 'import' ? e.source : null;
+  if (src) facts.push([`Recorded by ${esc(src.app || 'another app')}`, src.heartRate ? `average ${src.heartRate} bpm` : null, src.meters ? `${(src.meters / 1000).toFixed(1)} km` : null].filter(Boolean).join(' · ')
+    + (src.basis ? `. The intensity is estimated from your ${src.basis === 'speed' ? 'speed' : 'heart rate'}: edit it if it felt different.` : ''));
   if (planned(e)) facts.push('Planned: the dose suggestion and low alerts allow for it.');
   if (i) {
     if (i.startGlucose != null && i.endGlucose != null) facts.push(`${i.startGlucose} → ${i.endGlucose}${i.inProgress ? ' so far' : ''} (${i.change >= 0 ? '+' : ''}${i.change})`);
@@ -497,12 +503,17 @@ $('genSummary').onclick = async () => {
 
 // --- logging ---
 let kind = 'meal', photoData = null, lastEstimate = null, editing = null, removePhoto = false, doseTimer = null, doseSeq = 0;
+let plan = 'now';   // a new session is starting 'now', 'done' or for 'later'
 let timeEdited = false, unitsEdited = false, doseEdited = false, doseCarbs = null;   // doseCarbs: what the suggested dose shown is for
 function setTime(date) {
   const d = new Date(date); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   $('time').value = d.toISOString().slice(0, 16);
 }
-function resetTime() { setTime(new Date()); }
+/** Until a time is picked, it follows from what's being logged. */
+function resetTime() {
+  const ahead = kind !== 'exercise' || plan === 'now' ? 0 : plan === 'done' ? -amount('minutes') : 30;
+  setTime(Date.now() + ahead * 60e3);
+}
 resetTime();
 function setKind(k) {
   kind = k;
@@ -510,17 +521,79 @@ function setKind(k) {
   $('mealForm').style.display = kind === 'meal' ? '' : 'none';
   $('insulinForm').style.display = kind === 'insulin' ? '' : 'none';
   $('exerciseForm').style.display = kind === 'exercise' ? '' : 'none';
-  $('timeLabel').textContent = kind === 'exercise' ? 'Starts' : 'Time';
   setMaxTime();
+  showPlan();
   showSave();
 }
+function showPlan() {
+  const isNew = kind === 'exercise' && !editing;
+  document.querySelectorAll('[data-plan]').forEach(b => b.classList.toggle('on', b.dataset.plan === plan));
+  $('plan').style.display = $('recentEx').style.display = editing ? 'none' : '';
+  $('timeLabel').textContent = kind !== 'exercise' ? 'Time' : isNew && plan === 'done' ? 'Started' : 'Starts';
+  $('time').style.display = $('timeLabel').style.display = isNew && plan === 'now' ? 'none' : '';
+  if (!editing && !timeEdited) resetTime();
+  updateCheck();
+}
+document.querySelectorAll('[data-plan]').forEach(b => b.onclick = () => { plan = b.dataset.plan; timeEdited = false; showPlan(); formChanged(); });
+$('minutes').addEventListener('input', () => { if (!editing && !timeEdited) resetTime(); });
+/** Sessions done lately, one of each kind, to log again with a click. */
+function showRecentExercise() {
+  const seen = new Set(), list = [];
+  for (const e of entries.filter(e => e.kind === 'exercise' && !planned(e) && e.minutes >= 5).reverse().slice(0, 30)) {
+    const minutes = Math.round(e.minutes / 5) * 5, key = [e.activity, minutes, e.intensity].join();
+    if (!seen.has(key) && seen.add(key) && list.length < 4) list.push({ ...e, minutes });
+  }
+  $('recentEx').innerHTML = list.length ? 'Recent ' + list.map((e, i) => `<button class="btn" type="button" data-again="${i}">${act(e)[0]} ${fmtMin(e.minutes)} · ${esc(e.intensity)}</button>`).join('') : '';
+  document.querySelectorAll('[data-again]').forEach(b => b.onclick = () => {
+    const e = list[b.dataset.again];
+    $('activity').value = e.activity; $('minutes').value = e.minutes; $('intensity').value = e.intensity;
+    showIntensityInfo(); if (!timeEdited) resetTime(); updateCheck(); formChanged();
+  });
+}
+/** Where glucose is heading during the session being logged, and carbs to take first if that's too low. */
+let checkTimer = null, checkSeq = 0, checkFor = null;
+function updateCheck() {
+  clearTimeout(checkTimer);
+  const seq = ++checkSeq, box = $('exCheck'), minutes = amount('minutes');
+  if (kind !== 'exercise' || editing || plan === 'done' || minutes < 1) { box.style.display = 'none'; checkFor = null; return; }
+  const what = [$('activity').value, minutes, $('intensity').value, plan === 'now' || $('time').value].join();
+  box.style.display = '';
+  if (what !== checkFor) box.innerHTML = '<span class="muted small">Working out where glucose is heading…</span>';   // the old one was for another session
+  checkFor = what;
+  checkTimer = setTimeout(async () => {
+    let html;
+    try {
+      const start = plan === 'now' ? '' : `&start=${encodeURIComponent(new Date($('time').value).toISOString())}`;
+      const r = await fetch(`/exercise/check?activity=${$('activity').value}&minutes=${minutes}&intensity=${$('intensity').value}&low=${LOW}${start}`);
+      const c = await r.json();
+      if (!r.ok) throw new Error(c.error);
+      html = checkHTML(c);
+    } catch (e) { html = `<span class="muted small">Couldn't work out where glucose is heading: ${esc(e.message)}</span>`; }
+    if (seq === checkSeq) box.innerHTML = html;
+  }, 400);
+}
+function checkHTML(c) {
+  if (!c.available) return `<span class="muted small">${esc(c.reason)}</span>`;
+  const warn = c.alerts.map(a => `<div class="warn small alert-${a.kind === 'belowLow' ? 2 : 1}">${esc(a.text)}</div>`).join('');
+  if (c.alerts.some(a => a.kind === 'belowLow')) return warn;
+  const why = [c.drop > 0 ? `this session usually takes off about ${c.drop}` : null, c.activeInsulin >= .1 ? `${fmtU(c.activeInsulin)} u of insulin still active` : null,
+    c.carbsOnBoard ? `${c.carbsOnBoard} g of carbs still digesting` : null,
+    c.learnedFrom ? `learned from ${c.learnedFrom} of your sessions` : "from the usual rules, until you've logged a few like it"].filter(Boolean).join(' · ');
+  return warn + (c.lowest >= c.glucose - 3 ? `Not expected to drop below the ${c.glucose} you're at now`
+    : `Lowest expected: <b style="color:${color(c.lowest)}">${c.lowest < 54 ? 'under 54' : c.lowest}</b> <span class="muted small">around ${fmtTime(c.lowestTimestamp)}, from ${c.glucose} now</span>`)
+    + (c.carbs ? `<div style="margin-top:4px; font-weight:600">Consider ${c.carbs} g of fast carbs before you start, to stay above ${c.keepAbove}.</div>` : '')
+    + `<div class="muted small" style="margin-top:4px">${why[0].toUpperCase() + why.slice(1)}.</div>`
+    + '<div class="muted small" style="margin-top:4px">An estimate, not medical advice. Keep fast carbs with you and check during it.</div>';
+}
+['activity', 'intensity', 'time'].forEach(id => $(id).addEventListener('change', updateCheck));
+$('minutes').addEventListener('input', updateCheck);
 const amount = id => { const n = Number($(id).value); return n > 0 ? n : 0; };
 /** The button says what it will log. */
 function showSave() {
   const dose = !editing && kind === 'meal' && $('alsoDose').checked ? amount('doseUnits') : 0;
   $('save').textContent = editing ? 'Save changes'
     : kind === 'meal' ? 'Add meal' + (dose ? ` and ${fmtU(dose)} u rapid` : '')
-    : kind === 'exercise' ? (new Date($('time').value) > Date.now() ? 'Plan exercise' : 'Add exercise')
+    : kind === 'exercise' ? `${{ now: 'Start', done: 'Add', later: 'Plan' }[plan]} ${fmtMin(amount('minutes'))} ${ACT[$('activity').value][1].toLowerCase()}`
     : `Add ${fmtU(amount('units'))} u ${$('itype').value === 'long' ? 'long-acting' : 'rapid'}`;
 }
 /** Doses of this type logged lately, newest first. */
@@ -548,7 +621,7 @@ const DRAFT = ['mealNote', 'carbs', 'units', 'itype', 'insNote', 'activity', 'in
 function saveDraft() {
   try {
     if (editing) return;
-    sessionStorage.setItem('draft', JSON.stringify({ kind, slow: $('slow').checked, unitsEdited, values: DRAFT.map(id => $(id).value) }));
+    sessionStorage.setItem('draft', JSON.stringify({ kind, plan, slow: $('slow').checked, unitsEdited, values: DRAFT.map(id => $(id).value) }));
   } catch (e) { /* storage turned off */ }
 }
 function clearDraft() { try { sessionStorage.removeItem('draft'); } catch (e) { /* storage turned off */ } }
@@ -557,7 +630,7 @@ function restoreDraft() {
     const d = JSON.parse(sessionStorage.getItem('draft'));
     if (!d) return;
     DRAFT.forEach((id, i) => $(id).value = d.values[i]);
-    $('slow').checked = d.slow; unitsEdited = d.unitsEdited;
+    $('slow').checked = d.slow; unitsEdited = d.unitsEdited; plan = d.plan || 'now';
     setKind(d.kind); showIntensityInfo(); updateDose();
   } catch (e) { clearDraft(); }
 }
@@ -580,8 +653,8 @@ function resetForm(starting) {
   $('alsoDose').checked = false; $('slow').checked = false;
   document.querySelectorAll('[data-kind]').forEach(x => x.disabled = false);
   unitsEdited = doseEdited = false; doseCarbs = null; $('doseUnits').value = '';
-  timeEdited = false;
-  resetTime(); updateDose(); showRecentUnits(); showSave();
+  timeEdited = false; plan = 'now';
+  showPlan(); resetTime(); updateDose(); showRecentUnits(); showSave();
   if (starting === true) return;
   if (wasEditing) restoreDraft(); else clearDraft();
 }
@@ -592,7 +665,7 @@ function startEdit(e) {
   document.querySelectorAll('[data-kind]').forEach(x => x.disabled = true);
   $('logTitle').textContent = `Edit ${e.kind}`;
   $('cancelEdit').style.display = ''; $('deleteEntry').style.display = '';
-  setTime(e.timestamp);
+  setTime(e.timestamp); showPlan();
   if (e.kind === 'meal') {
     $('mealNote').value = e.note || ''; $('carbs').value = e.carbs ?? ''; $('slow').checked = !!e.slow;
     if (e.photo) { $('preview').src = e.photo; $('preview').style.display = 'block'; }
@@ -761,6 +834,7 @@ $('save').onclick = async () => {
     if (!(body.units > 0)) { $('saveMsg').textContent = 'Enter the units.'; return; }
   } else {
     Object.assign(body, { activity: $('activity').value, minutes: Number($('minutes').value), intensity: $('intensity').value, note: $('exNote').value.trim() || null });
+    if (!editing && plan === 'now') Object.assign(body, { timestamp: new Date().toISOString(), started: true });
     if (!(body.minutes > 0)) { $('saveMsg').textContent = 'Enter how many minutes.'; return; }
   }
   const alsoDose = !editing && kind === 'meal' && $('alsoDose').checked, dose = amount('doseUnits');
@@ -839,7 +913,7 @@ async function load(title = false) {
     meals = m; entries = en; exercise = ex;
     renderInsulin(entries.filter(e => Date.parse(e.timestamp) >= Date.now() - 24 * 3600e3));
     renderMeals();
-    setMaxTime(); showRecentUnits();
+    setMaxTime(); showRecentUnits(); showRecentExercise(); updateCheck();
   } catch (e) {
     if (mine !== loads) return;
     unreachable = true;

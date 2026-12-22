@@ -100,7 +100,7 @@ fun SettingsView(nav: Nav) {
                 Toggle("Dropping fast below ${s.format(100)}", s.alertFastDrop) { v -> set { it.copy(alertFastDrop = v) } }
                 Toggle("Heading low within 20 minutes", s.alertPredictedLow) { v -> set { it.copy(alertPredictedLow = v) } }
                 Toggle("Suggest a correction when high and not coming down", s.alertCorrection) { v -> set { it.copy(alertCorrection = v) } }
-                Caption("For 4 to 6 hours after moderate or hard exercise (2 hours more after 90 minutes or longer), heading-low and dropping-fast alerts come earlier. " +
+                Caption("During exercise, and for 4 to 6 hours after it when moderate or hard (2 hours more after 90 minutes or longer), heading-low and dropping-fast alerts come earlier. " +
                     "Correction suggestions come after 30 minutes above your target range while glucose isn't falling, with no rapid insulin in the last 3 hours " +
                     "and no carbs still digesting, at most every 2 hours; the dose allows for insulin still active and is never more than the dose cap.")
                 Stepper("No data for", "${s.staleMinutes} min",
@@ -123,6 +123,34 @@ fun SettingsView(nav: Nav) {
                 ) { requestBatteryExemption(context) }
             }
             OutlinedButton({ Alerts.sendTest(context) }) { Text("Send test alert") }
+
+            if (HealthImport.isAvailable) {
+                Section("Exercise")
+                val found by HealthImport.status.collectAsState()
+                fun look() = scope.launch { HealthImport.sync(context.applicationContext, force = true) }
+                val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { resumed++; look() }
+                key(resumed) {
+                    val allowed = HealthImport.isAllowed(context)
+                    val background = HealthImport.worksInBackground(context)
+                    Status(
+                        "Import workouts",
+                        when {
+                            !allowed -> "Allow GlucoseBar to read the workouts your gym or watch app saves in Health Connect."
+                            !background -> "On while the app is open. Also allow access in the background, so workouts arrive by themselves."
+                            else -> "On"
+                        },
+                        ok = allowed && background,
+                    ) { ask.launch(HealthImport.permissions) }
+                    if (allowed) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(found ?: "Looks for new workouts every 10 minutes.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton({ look() }) { Text("Look now") }
+                        }
+                    }
+                }
+                Caption("Workouts are read from Health Connect and sent only to your own server, where they count like exercise you log. " +
+                    "Heart rate or speed is used to estimate how hard they were. The other app has to be allowed to write to Health Connect too.")
+            }
 
             Section("Dose suggestions")
             GlucoseStepper("Correct towards", s.doseTarget, 80..180, s) { v -> set { it.copy(doseTarget = v) } }

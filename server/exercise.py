@@ -31,9 +31,31 @@ PRIOR_RATE = {            # mg/dL per minute at ISF_REF; hard aerobic is lower t
 BOOST_PEAK = {"light": .10, "moderate": .30, "hard": .50}    # how much harder insulin works right after
 BOOST_TAU, BOOST_SPAN, BOOST_CAP = 480, 1440, .6             # minutes to fade to a third, minutes it lasts
 GUIDE = {"light": 0, "moderate": .25, "hard": .40}           # usual meal-dose cut for exercise near the meal
-ALERT_RAISE = {"moderate": 15, "hard": 25}                   # mg/dL earlier low alerts come after exercise
-ALERT_HOURS = {"moderate": 4, "hard": 6}                     # how long for (2 h more after 90 min or longer)
+ALERT_RAISE = {"light": 10, "moderate": 15, "hard": 25}                   # mg/dL earlier low alerts come during and after exercise
+ALERT_HOURS = {"light": 0, "moderate": 4, "hard": 6}         # how long for afterwards (2 h more after 90 min or longer)
 ALERT_LOOKAHEAD = 30                                         # minutes ahead heading-low alerts look then, instead of 20
+
+
+# Can be set under "exercise" in config.json (see configure).
+LIMITS = {
+    "maxHeartRate": 185.0,    # beats per minute; intensity is judged from the share of it a workout averaged
+    "keepAbove": 90.0,        # mg/dL the check before exercise aims to stay above (at least 20 above low)
+    "maxCarbs": 30.0,         # most grams it suggests at once
+}
+CHECK_AHEAD = 3600            # how soon exercise has to start for the check to say anything
+CHECK_STEP = 300
+
+
+def configure(cfg):
+    """Override LIMITS from config.json's "exercise" object (ValueError for unknown keys or bad values)."""
+    ranges = {"maxHeartRate": (120, 230), "keepAbove": (80, 180), "maxCarbs": (5, 60)}
+    for key, value in (cfg or {}).items():
+        if key not in LIMITS:
+            raise ValueError(f'unknown "exercise" setting "{key}" (known: {", ".join(LIMITS)})')
+        lo, hi = ranges[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not lo <= value <= hi:
+            raise ValueError(f'"exercise.{key}" must be between {lo} and {hi}')
+        LIMITS[key] = float(value)
 
 
 def sessions(events):
@@ -277,19 +299,132 @@ def dose_effect(fx, now):
     return effect
 
 
+def outlook(session, params, fx, glucose, slope, events, now, low):
+    """Where glucose is heading if `session` is done, and carbs to take first if that's too low.
+
+    From the latest reading (glucose, and slope in mg/dL per minute or None): what the logged carbs still
+    raise it by and the active insulin still lowers it, the session's own drop, and insulin working
+    harder afterwards, until an hour after the session. A fall already under way that's steeper than
+    the log explains is carried on for half an hour. A rise isn't counted on, whether from the trend or
+    from exercise that tends to push glucose up (sprints, heavy lifts).
+
+    Carbs are only suggested to bring the lowest point back up to LIMITS["keepAbove"], never more than
+    LIMITS["maxCarbs"] at once, and not while below low: that has to be treated first.
+    """
+    others = [e for e in fx.exercises if e.get("id") != session.get("id", -1) and (ends_at(e) <= session["ts"] or e["ts"] >= ends_at(session))]
+    rates = {k: max(0.0, r) for k, r in fx.model["rates"].items()}
+    model = Effects(others + [session], {**fx.model, "rates": rates}, fx.isf, fx.rapid)
+    icr, isf = dosing.carb_ratio_at(params, now), params["sensitivity"]
+    meals, rapid = dosing._meals(events), dosing._rapid(events)
+    acute0 = model._acute(model.exercises, now)
+    begun = [e for e in model.exercises if e["ts"] <= now - 600]   # long enough for the trend to show what they do
+
+    def logged(t):
+        carbs = dosing._absorbed(meals, now, t, "carbs", dosing.carbs_absorbed)
+        return isf * (carbs / icr - dosing._absorbed(rapid, now, t, "units", lambda m: 1 - dosing.insulin_on_board(m)))
+
+    def at(t):
+        soon = min(t, now + 1800)
+        explained = logged(soon) - (model._acute(begun, soon) - model._acute(begun, now))
+        falling = min(0.0, slope * (soon - now) / 60 - explained) if slope and slope < 0 else 0.0
+        return (glucose + logged(t) + falling - (model._acute(model.exercises, t) - acute0)
+                - isf * model._extra_insulin(model.exercises, now, t))
+
+    finish = ends_at(session)
+    until = finish + TAIL * 60
+    times = list(range(int(now), int(until), CHECK_STEP)) + [until]
+    lowest, lowest_ts = min(((at(t) if t > now else glucose), t) for t in times)
+    keep = max(LIMITS["keepAbove"], low + 20)
+    carbs, alerts = 0, []
+    needed = max(0.0, keep - lowest) * icr / isf
+    started = session.get("id") is not None and session["ts"] <= now
+    if glucose < low:
+        alerts.append(("belowLow", "You're below range: stop and treat the low, and only carry on once you're back up and steady."
+                       if started else "You're below range: treat the low first, and start once you're back up and steady."))
+    elif needed >= 2:
+        carbs = 5 * math.ceil(needed / 5)
+        if carbs > LIMITS["maxCarbs"]:
+            carbs = 5 * math.floor(LIMITS["maxCarbs"] / 5)
+            alerts.append(("notEnough", f"{carbs} g may not be enough for the whole session: consider " + (
+                "stopping early or going easier, and check again soon." if started else
+                "a shorter or lighter one, or starting later, and check again halfway.")))
+    if glucose > 250:
+        alerts.append(("high", "You're very high. If you feel unwell or have ketones, don't exercise until that's sorted out."))
+    return {
+        "glucose": glucose,
+        "activeInsulin": round(dosing._iob(rapid, now), 1),
+        "carbsOnBoard": round(dosing._cob(meals, now)),
+        "drop": round(model._acute([session], until) - model._acute([session], now)),
+        "atEnd": max(40, round(at(finish))) if finish > now else None,
+        "lowest": max(40, round(lowest)),
+        "lowestTs": int(lowest_ts),
+        "keepAbove": round(keep),
+        "carbs": carbs,
+        "learnedFrom": fx.model["sessions"][_key(session)],
+        "alerts": [{"kind": kind, "text": text} for kind, text in alerts],
+    }
+
+
+# --- workouts from other apps ----------------------------------------------------
+
+# km/h below which a session counts as light, and as moderate
+SPEEDS = {"walk": (4.5, 6.5), "run": (7.5, 11), "cycling": (16, 25)}
+WALKING_SPEED = 7.0
+
+
+def judge(activity, minutes, heart_rate=None, meters=None):
+    """(activity, intensity, what the intensity is based on: "heartRate", "speed" or None) of a workout
+    another app recorded. activity may also be "treadmill", which is a walk or a run by its speed.
+    With nothing to go by it's moderate, which keeps low alerts early."""
+    speed = meters / 1000 / (minutes / 60) if meters and minutes else None
+    if speed is not None and not 1 <= speed <= 60:
+        speed = None   # not measured properly
+    if activity == "treadmill":
+        activity = "run" if speed and speed >= WALKING_SPEED else "walk"
+    if activity not in ACTIVITIES:
+        activity = "other"
+    if heart_rate and 40 <= heart_rate <= 230:
+        share = heart_rate / LIMITS["maxHeartRate"]
+        return activity, "light" if share < .64 else "moderate" if share < .77 else "hard", "heartRate"
+    if speed is not None and activity in SPEEDS:
+        light, moderate = SPEEDS[activity]
+        return activity, "light" if speed < light else "moderate" if speed < moderate else "hard", "speed"
+    return activity, "moderate", None
+
+
+def same_session(new, old):
+    """What a recorded workout (`new`) means for an entry already in the log: "replace" its times (it's the same
+    session, with better times), "covered" (the entry already includes it) or None (another session).
+    Entries another app recorded are never replaced."""
+    both = min(ends_at(new), ends_at(old)) - max(new["ts"], old["ts"])
+    if both <= 0:
+        return None
+    of_new, of_old = both / (new["minutes"] * 60), both / (old["minutes"] * 60)
+    if of_new < .5 and of_old < .5:
+        return None
+    origin = (old.get("source") or {}).get("kind")
+    if origin == "import":
+        return "covered"
+    # One started in the app only has a guess for how long; one logged by hand may be a whole visit to the gym.
+    return "replace" if origin == "started" or new["minutes"] >= .5 * old["minutes"] else "covered"
+
+
 def post_exercise(exercises, now):
-    """After moderate or hard exercise glucose can keep falling for hours, so low alerts should come
-    earlier: {untilTs, label, raise (mg/dL to add to the low threshold), lookahead (minutes)} or None."""
+    """During exercise, and for hours after it when moderate or hard, glucose can keep falling, so low alerts
+    should come earlier: {untilTs, label, inProgress, raise (mg/dL to add to the low threshold), lookahead
+    (minutes)} or None."""
     active = []
     for e in exercises:
         if e["intensity"] in ALERT_RAISE and e["ts"] <= now:
-            hours = ALERT_HOURS[e["intensity"]] + (2 if e["minutes"] >= 90 else 0)
+            hours = ALERT_HOURS[e["intensity"]]
+            if hours and e["minutes"] >= 90:
+                hours += 2
             if ends_at(e) + hours * 3600 > now:
                 active.append((ends_at(e) + hours * 3600, e))
     if not active:
         return None
     until, e = max(active, key=lambda a: a[0])
-    return {"untilTs": until, "label": label(e), "raise": max(ALERT_RAISE[x["intensity"]] for _, x in active),
+    return {"untilTs": until, "label": label(e), "inProgress": ends_at(e) > now, "raise": max(ALERT_RAISE[x["intensity"]] for _, x in active),
             "lookahead": ALERT_LOOKAHEAD}
 
 

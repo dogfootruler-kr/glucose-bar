@@ -133,7 +133,7 @@ struct MenuContent: View {
                 if let post {
                     InfoRow(symbol: "bell.badge", text: "Low alerts come earlier",
                             value: "until \(post.until.formatted(date: .omitted, time: .shortened))")
-                        .help("After your \(post.label), heading-low alerts start \(store.format(post.raise)) higher")
+                        .help("\(post.inProgress == true ? "During" : "After") your \(post.label), heading-low alerts start \(store.format(post.raise)) higher")
                 }
                 if let ends = store.sensorEnds {
                     let left = ends.timeIntervalSinceNow

@@ -26,6 +26,9 @@ struct EntryEditor: View {
     @State private var activity: String
     @State private var minutes: Double
     @State private var intensity: String
+    @State private var plan = "now"  // a new session is starting "now", "done" or for "later"
+    @State private var check: ExerciseCheck?
+    @State private var checkError: String?
     // insulin logged together with a new meal
     @State private var suggestion: DoseSuggestion?
     @State private var suggestionCarbs: Double?  // what the suggestion is for
@@ -66,6 +69,15 @@ struct EntryEditor: View {
     /// Suggestions are for eating now, so they're hidden when logging something from earlier.
     private var suggestsDose: Bool { existing == nil && isMeal && abs(time.timeIntervalSinceNow) < 30 * 60 }
 
+    private var startsNow: Bool { isExercise && existing == nil && plan == "now" }
+    private var session: Session { Session(activity: Activity(rawValue: activity) ?? .other, minutes: minutes, intensity: intensity) }
+
+    /// What the exercise check is for; empty when there's none to show. A new reading asks again.
+    private var checkKey: String {
+        guard isExercise, existing == nil, plan != "done", minutes >= 1 else { return "" }
+        return "\(session) \(startsNow ? "now" : "\(time.timeIntervalSince1970)") \(store.reading?.timestamp.timeIntervalSince1970 ?? 0)"
+    }
+
     private var logsDose: Bool { existing == nil && isMeal && logDose }
 
     /// The button says what it will log.
@@ -73,7 +85,8 @@ struct EntryEditor: View {
         if existing != nil { return "Save" }
         switch kind {
         case "meal": return "Add Meal" + (logsDose && doseUnits > 0 ? " and \(formatUnits(doseUnits)) u Rapid" : "")
-        case "exercise": return time > Date() ? "Plan Exercise" : "Add Exercise"
+        case "exercise":
+            return "\(plan == "now" ? "Start" : plan == "done" ? "Add" : "Plan") \(formatMinutes(minutes)) \(session.activity.name)"
         default: return "Add \(formatUnits(units)) u \(insulinType == "long" ? "Long-Acting" : "Rapid")"
         }
     }
@@ -95,13 +108,14 @@ struct EntryEditor: View {
                 case "exercise": exerciseSection
                 default: insulinSection
                 }
-                Section {
-                    DatePicker(isExercise ? "Starts" : "Time", selection: Binding { time } set: { time = $0; timeEdited = true }, in: ...latest)
+                if isExercise && existing == nil && plan != "done" { checkSection }
+                if !startsNow { Section {
+                    DatePicker(isExercise ? (existing == nil && plan == "done" ? "Started" : "Starts") : "Time", selection: Binding { time } set: { time = $0; timeEdited = true }, in: ...latest)
                 } footer: {
                     if isExercise && time > Date() {
                         Text("Planned: dose suggestions and low alerts will allow for it.")
                     }
-                }
+                } }
                 if isMeal && existing == nil { doseSection }
             }
             .formStyle(.grouped)
@@ -127,7 +141,7 @@ struct EntryEditor: View {
             .padding(16)
         }
         .frame(width: 460)
-        .frame(minHeight: 420, idealHeight: isMeal ? 680 : isExercise ? 470 : 420)
+        .frame(minHeight: 420, idealHeight: isMeal ? 680 : isExercise ? 620 : 420)
         .confirmationDialog("Delete this entry?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) {
                 Task {
@@ -153,7 +167,13 @@ struct EntryEditor: View {
         // The window keeps its state between uses, so a new entry starts at the current time each
         // time it comes forward unless the time was picked by hand.
         .onAppear { refreshTime() }
-        .onChange(of: kind) { if time > latest { time = Date(); timeEdited = false } }
+        .onChange(of: kind) {
+            if time > latest { timeEdited = false }
+            refreshTime()
+        }
+        .onChange(of: plan) { timeEdited = false; refreshTime() }
+        .onChange(of: minutes) { refreshTime() }
+        .task(id: checkKey) { await loadCheck() }
         .onChange(of: activeState) { if activeState == .key { refreshTime() } }
         .task(id: suggestsDose ? "\(carbs ?? 0) \(note) \(estimate?.description ?? "")" : "") { await loadSuggestion() }
     }
@@ -288,6 +308,27 @@ struct EntryEditor: View {
 
     private var exerciseSection: some View {
         Section("Exercise") {
+            if existing == nil {
+                let recent = store.entries.recentSessions()
+                if !recent.isEmpty {
+                    LabeledContent("Recent") {
+                        VStack(alignment: .trailing, spacing: 6) {
+                            ForEach(recent, id: \.self) { s in
+                                Button { activity = s.activity.rawValue; minutes = s.minutes; intensity = s.intensity } label: {
+                                    Label("\(formatMinutes(s.minutes)) · \(s.intensity)", systemImage: s.activity.symbol)
+                                }
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                Picker("When", selection: $plan) {
+                    Text("Starting now").tag("now")
+                    Text("Done").tag("done")
+                    Text("Later").tag("later")
+                }
+                .pickerStyle(.segmented)
+            }
             Picker("Activity", selection: $activity) {
                 ForEach(Activity.allCases, id: \.self) { Label($0.name, systemImage: $0.symbol).tag($0.rawValue) }
             }
@@ -304,7 +345,77 @@ struct EntryEditor: View {
         }
     }
 
+    /// Where glucose is heading during the session, and carbs to take first if that's too low.
+    private var checkSection: some View {
+        Section {
+            if let c = check, !c.available {
+                Text(c.reason ?? "").foregroundStyle(.secondary)
+            } else if let c = check, let glucose = c.glucose, let lowest = c.lowest {
+                let alerts = c.alerts ?? []
+                let belowLow = alerts.contains { $0.kind == "belowLow" }
+                ForEach(alerts, id: \.self) { alert in
+                    Label(alert.text, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(belowLow ? .red : .orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !belowLow {
+                    if lowest >= glucose - 3 {
+                        Text("Not expected to drop below the \(store.format(glucose)) you're at now")
+                    } else {
+                        LabeledContent {
+                            Text(lowest < 54 ? "under \(store.format(54))" : store.format(lowest))
+                                .font(.title2.weight(.semibold)).monospacedDigit()
+                        } label: {
+                            Text("Lowest expected")
+                            Text("Around \((c.lowestTimestamp ?? Date()).formatted(date: .omitted, time: .shortened)), from \(store.format(glucose)) now")
+                        }
+                    }
+                    if let carbs = c.carbs, carbs > 0 {
+                        Text("Consider \(carbs) g of fast carbs before you start, to stay above \(store.format(c.keepAbove ?? 90)).").bold()
+                    }
+                }
+            } else if let checkError {
+                Text("Couldn't work out where glucose is heading: \(checkError)").foregroundStyle(.secondary)
+            } else {
+                HStack { Text("Working out where glucose is heading…").foregroundStyle(.secondary); Spacer(); ProgressView().controlSize(.small) }
+            }
+        } header: {
+            Text("Before You Start")
+        } footer: {
+            if let c = check, c.available { Text("\(checkBasis(c)) An estimate, not medical advice. Keep fast carbs with you and check during it.") }
+        }
+    }
+
+    private func checkBasis(_ c: ExerciseCheck) -> String {
+        var parts: [String] = []
+        if let drop = c.drop, drop > 0 { parts.append("this session usually takes off about \(store.format(drop))") }
+        if let units = c.activeInsulin, units >= 0.1 { parts.append("\(formatUnits(units)) u of insulin still active") }
+        if let carbs = c.carbsOnBoard, carbs > 0 { parts.append("\(carbs) g of carbs still digesting") }
+        if let n = c.learnedFrom, n > 0 { parts.append("learned from \(n) of your sessions") } else { parts.append("from the usual rules, until you've logged a few like it") }
+        return parts.joined(separator: " · ").capitalizedFirst + "."
+    }
+
     // MARK: actions
+
+    @State private var checked = ""  // the session the check shown is for
+
+    private func loadCheck() async {
+        let what = "\(session) \(plan)"
+        if checked != what || checkKey.isEmpty { check = nil; checkError = nil }
+        guard !checkKey.isEmpty else { return }
+        try? await Task.sleep(for: .milliseconds(400))  // still choosing
+        guard !Task.isCancelled else { return }
+        do {
+            let c = try await store.exerciseCheck(session, start: startsNow ? nil : time)
+            guard !Task.isCancelled else { return }
+            check = c
+            checked = what
+        } catch {
+            guard !Task.isCancelled else { return }
+            check = nil
+            checkError = error.localizedDescription
+        }
+    }
 
     private func loadSuggestion() async {
         checkingHistory = false
@@ -417,6 +528,10 @@ struct EntryEditor: View {
             event.activity = activity
             event.minutes = minutes
             event.intensity = intensity
+            if startsNow {
+                event.timestamp = Date()
+                event.started = true
+            }
         default:
             event.units = units
             event.insulinType = insulinType
@@ -457,12 +572,14 @@ struct EntryEditor: View {
     }
 
     private func refreshTime() {
-        if existing == nil && !timeEdited { time = Date() }
+        guard existing == nil, !timeEdited else { return }
+        // Until a time is picked, it follows from what's being logged.
+        time = Date().addingTimeInterval(!isExercise || plan == "now" ? 0 : plan == "done" ? -minutes * 60 : 1800)
     }
 
     private func reset() {
         note = ""; photo = nil; carbs = nil; estimate = nil; units = 1; unitsEdited = false; insulinType = "rapid"; time = Date(); timeEdited = false
-        activity = "walk"; minutes = 30; intensity = "moderate"
+        activity = "walk"; minutes = 30; intensity = "moderate"; plan = "now"
         suggestion = nil; suggestionCarbs = nil; logDose = false; doseUnits = 0; doseEdited = false; checkingHistory = false; historyError = nil
     }
 }

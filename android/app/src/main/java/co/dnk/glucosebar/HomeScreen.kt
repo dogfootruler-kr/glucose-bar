@@ -112,6 +112,7 @@ fun HomeScreen(nav: Nav) {
             ) {
                 Problem(data, refreshing, ::refresh, nav)
                 Current(data, settings, now)
+                InProgress(data, settings, now)
                 Chart(data, settings, now)
                 StatTiles(data, settings)
                 InfoRows(data, settings, now)

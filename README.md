@@ -29,6 +29,8 @@ The server is a Python script (standard library only for glucose) and runs on an
 - Journal: every entry by day, editable and deletable (here and on the web page), with each meal's glucose curve and each exercise session's response, including lows in the 12 hours after
 - Exercise model: how much each kind of session lowers glucose, learned from your finished sessions (the drop beyond what logged carbs and insulin explain), plus insulin working harder for up to a day afterwards. Meal scores, dose verdicts and the learned ratios allow for it; after moderate or hard exercise, heading-low alerts come earlier for a few hours (also in the Windows tray)
 - Meal impact: a 0-100 food score from the first 90 minutes after eating, plus whether the rapid insulin around it was about right, too little or too much (judged from where glucose ended up, later correction doses and lows)
+- Before exercise: where glucose is heading if you do it (from the trend, carbs still digesting, insulin still active and what such sessions usually take off), and fast carbs to consider first when that's too low. See Exercise
+- Workouts from other apps: on Android 14 or later, sessions your gym's app or watch saves in Health Connect are logged by themselves
 - Dose suggestion when logging a meal: carb ratio (by time of day) and correction factor learned from your logged meals, starting from the 500/1800 rules for your daily dose, minus insulin still active, and less for exercise in progress, planned within 2 hours or done recently. When the meal has a description or photo estimate, Claude then compares it with the same food in your last 90 days of meals, however you worded it, and adjusts the carb part of the dose for how those went (by at most half of it, and never more than 2 u up). Capped per dose, and no insulin when you're low or heading low (see [Dose safety limits](#dose-safety-limits)). An estimate, not medical advice
 - Weekly summary written by Claude every Sunday from 19:00, or on demand
 
@@ -141,6 +143,24 @@ The defaults, changed under `"correctionAlerts"` in `config.json` (`"enabled": f
 "correctionAlerts": {"enabled": true, "sustainedMinutes": 30, "minUnits": 1, "rapidCooldownMinutes": 180, "repeatMinutes": 120, "fallingSlope": -0.5, "maxAgeMinutes": 15}
 ```
 
+## Exercise
+
+The check before exercise looks ahead until an hour after the session. It carries on a fall that's already under way for half an hour, but doesn't count on a rise, neither from the trend nor from exercise that tends to push glucose up. If the lowest point is under `keepAbove` (or 20 above your low threshold, if that's higher), it suggests enough fast carbs to stay above it, at most `maxCarbs` at once. Below your low threshold it only says to treat the low first. It needs a reading from the last 15 minutes and logged insulin, and only looks at sessions starting within an hour. Long-acting insulin is assumed to hold you steady. It's an estimate to check, not medical advice.
+
+Workouts from Health Connect are turned on in the Android app's settings, under Exercise. The other app has to be allowed to write to Health Connect too. Each workout is added once:
+
+- One that overlaps a session you started in the app, or logged by hand at about the same length, corrects that entry's times and keeps your activity and intensity.
+- One that's inside a longer session logged by hand is left out, as is the same workout from a second app.
+- One you delete stays deleted, and one you edit isn't changed again.
+
+The intensity is estimated from the average heart rate as a share of `maxHeartRate` (light under 64%, hard from 77%), otherwise from the speed, otherwise it's moderate. A common estimate for `maxHeartRate` is 220 minus your age.
+
+The defaults, changed under `"exercise"` in `config.json`:
+
+```json
+"exercise": {"maxHeartRate": 185, "keepAbove": 90, "maxCarbs": 30}
+```
+
 ## Insulin type and slow meals
 The insulin still active is worked out from a curve that peaks 75 minutes after a dose and lasts 6 hours (NovoRapid, Humalog, Apidra). Fiasp and Lyumjev act sooner: set `"insulin": {"rapid": "fiasp"}` in `config.json` (or `"lyumjev"`) for a peak at 55 minutes. You can also give `"peak"` and `"dia"` (duration) in minutes, for example `{"peak": 65, "dia": 300}`.
 
@@ -192,6 +212,8 @@ If the short name doesn't resolve, use the full MagicDNS name (`glucose-work.<ta
 | `/events` | GET / POST meals, insulin and exercise; `PATCH` / `DELETE /events/<id>` |
 | `/meals?days=30` | meals with glucose impact and dose outcome |
 | `/exercise?days=30` | exercise with how glucose responded, during and in the 12 h after |
+| `/exercise/check?activity=walk&minutes=30&intensity=moderate` | where glucose is heading during a session starting now (or at `start`), and carbs to consider first |
+| `/exercise/import` | POST workouts recorded by other apps |
 | `/dose?carbs=50&target=120&slow=0` | rapid-insulin suggestion and the learned ratios, with its warnings in `alerts` |
 | `POST /dose/history` | the same, adjusted by Claude for how similar past meals went |
 | `/correction?high=180&low=70&target=120` | whether a correction suggestion is due, and why not |

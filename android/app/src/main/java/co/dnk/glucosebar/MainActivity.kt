@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
                 try {
                     while (true) {
                         Store.refresh(full = true)
+                        launch { HealthImport.syncIfDue(applicationContext) }
                         delay(30_000)
                     }
                 } finally {
@@ -115,7 +116,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun open(intent: Intent) {
-        val screen = when (intent.getStringExtra(EXTRA_SCREEN)) {
+        // Android's health permission page asks what the data is for; the settings say so.
+        val asked = if (intent.action == Intent.ACTION_VIEW_PERMISSION_USAGE) "settings" else intent.getStringExtra(EXTRA_SCREEN)
+        val screen = when (asked) {
             "log" -> Screen.Entry()
             "summary" -> Screen.Summary
             "settings" -> Screen.Settings

@@ -34,6 +34,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -132,6 +133,12 @@ data class Data(
     fun recentUnits(insulinType: String): List<Double> = entries.asReversed().asSequence()
         .filter { it.isInsulin && it.isLong == (insulinType == "long") }.mapNotNull { it.units }.filter { it > 0 }
         .take(20).distinct().take(4).toList()
+
+    /** Sessions done lately, newest first and one of each kind, to log again with a tap. */
+    fun recentSessions(): List<GlucoseEvent> = entries.asReversed().asSequence()
+        .filter { it.isExercise && !it.isPlanned && (it.minutes ?: 0.0) >= 5 }.take(30)
+        .map { it.copy(minutes = Math.round(it.minutes!! / 5) * 5.0) }  // an imported 43 min is the usual 45
+        .distinctBy { Triple(it.exerciseActivity, it.minutes, it.intensity) }.take(4).toList()
 
     /** With an entry added, or replaced if it's there already, before the server's next answer includes it. */
     fun with(entry: GlucoseEvent): Data {
@@ -399,6 +406,18 @@ object Store {
         val s = settings.value
         val body = DoseHistoryRequest(carbs, note, description, s.doseTarget, s.targetLow, s.targetHigh)
         return send("POST", "/dose/history", json.encodeToString(DoseHistoryRequest.serializer(), body))
+    }
+
+    /** Where glucose is heading during a session starting at `start` (null: now). `id` is its entry, if it's in the log. */
+    suspend fun exerciseCheck(activity: Activity, minutes: Double, intensity: String, start: Instant?, id: Int?): ExerciseCheck =
+        get("/exercise/check?activity=${activity.raw}&minutes=$minutes&intensity=$intensity&low=${settings.value.targetLow}" +
+            (start?.let { "&start=${it.truncatedTo(ChronoUnit.SECONDS)}" } ?: "") + (id?.let { "&id=$it" } ?: ""))
+
+    /** Sends workouts other apps recorded; the server adds the ones it doesn't have yet. */
+    suspend fun importExercise(sessions: List<ImportedSession>): ImportResult {
+        val result: ImportResult = send("POST", "/exercise/import", json.encodeToString(ImportRequest.serializer(), ImportRequest(sessions)))
+        if (result.added + result.updated > 0) scope.launch { refresh(full = true) }
+        return result
     }
 
     /** Null when the server can't be reached. */

@@ -91,7 +91,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Glucose")
                 } footer: {
-                    Text("For 4 to 6 hours after moderate or hard exercise (2 hours more after 90 minutes or longer), heading-low and dropping-fast alerts come earlier. Correction suggestions come after 30 minutes above your target range while glucose isn't falling, with no rapid insulin in the last 3 hours and no carbs still digesting, at most every 2 hours; the dose allows for insulin still active and is never more than the dose cap.")
+                    Text("During exercise, and for 4 to 6 hours after it when moderate or hard (2 hours more after 90 minutes or longer), heading-low and dropping-fast alerts come earlier. Correction suggestions come after 30 minutes above your target range while glucose isn't falling, with no rapid insulin in the last 3 hours and no carbs still digesting, at most every 2 hours; the dose allows for insulin still active and is never more than the dose cap.")
                 }
                 .disabled(!alertsEnabled)
                 Section {

@@ -23,6 +23,24 @@ final class EntryTests: XCTestCase {
         XCTAssertEqual(list.recentUnits("rapid"), [4.5])
     }
 
+    func testRecentSessions() throws {
+        let list = try events("""
+        [{"id":1,"timestamp":"2026-12-01T08:00:00Z","kind":"exercise","activity":"walk","minutes":45,"intensity":"moderate"},
+         {"id":2,"timestamp":"2026-12-02T08:00:00Z","kind":"exercise","activity":"run","minutes":30,"intensity":"hard"},
+         {"id":3,"timestamp":"2026-12-03T08:00:00Z","kind":"exercise","activity":"walk","minutes":43,"intensity":"moderate",
+          "source":{"kind":"import","app":"Butfit","basis":"speed","heartRate":null,"meters":3900}},
+         {"id":4,"timestamp":"2026-12-04T08:00:00Z","kind":"exercise","activity":"walk","minutes":2,"intensity":"light"}]
+        """)
+        XCTAssertEqual(list.recentSessions(), [Session(activity: .walk, minutes: 45, intensity: "moderate"),
+                                               Session(activity: .run, minutes: 30, intensity: "hard")])
+        XCTAssertEqual(list[2].source?.meters, 3900)
+    }
+
+    func testExerciseCheck() throws {
+        let c = try Server.decoder.decode(ExerciseCheck.self, from: Data(#"{"available":false,"reason":"No recent reading"}"#.utf8))
+        XCTAssertEqual(c.reason, "No recent reading")
+    }
+
     func testWithEntry() throws {
         let list = try events("""
         [{"id":1,"timestamp":"2026-12-01T08:00:00Z","kind":"meal"},{"id":2,"timestamp":"2026-12-01T10:00:00Z","kind":"meal"}]

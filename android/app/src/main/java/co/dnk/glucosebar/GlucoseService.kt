@@ -60,6 +60,7 @@ class GlucoseService : Service() {
         scope.launch {
             try {
                 Store.refresh(polling = true)
+                HealthImport.syncIfDue(this@GlucoseService)
                 Updater.checkIfDue(this@GlucoseService)
             } finally {
                 if (wakeLock.isHeld) wakeLock.release()
