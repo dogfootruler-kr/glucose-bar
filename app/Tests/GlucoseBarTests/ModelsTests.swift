@@ -1,6 +1,46 @@
 import XCTest
 @testable import GlucoseBar
 
+final class EntryTests: XCTestCase {
+    private func events(_ json: String) throws -> [GlucoseEvent] { try Server.decoder.decode([GlucoseEvent].self, from: Data(json.utf8)) }
+
+    func testParseAmount() {
+        XCTAssertEqual(parseAmount("22", max: 100), 22)
+        XCTAssertEqual(parseAmount(" 4,5 ", max: 100), 4.5)
+        XCTAssertEqual(parseAmount("4.", max: 100), 4)
+        for text in ["", ".", "-3", "1.2.3", "2e1", "220", "abc"] { XCTAssertNil(parseAmount(text, max: 100), text) }
+    }
+
+    func testRecentUnits() throws {
+        let list = try events("""
+        [{"id":1,"timestamp":"2026-12-01T08:00:00Z","kind":"insulin","units":20,"insulinType":"long"},
+         {"id":2,"timestamp":"2026-12-02T08:00:00Z","kind":"insulin","units":22,"insulinType":"long"},
+         {"id":3,"timestamp":"2026-12-02T12:00:00Z","kind":"insulin","units":4.5,"insulinType":"rapid"},
+         {"id":4,"timestamp":"2026-12-03T08:00:00Z","kind":"insulin","units":22,"insulinType":"long"},
+         {"id":5,"timestamp":"2026-12-03T09:00:00Z","kind":"meal","carbs":40}]
+        """)
+        XCTAssertEqual(list.recentUnits("long"), [22, 20])
+        XCTAssertEqual(list.recentUnits("rapid"), [4.5])
+    }
+
+    func testWithEntry() throws {
+        let list = try events("""
+        [{"id":1,"timestamp":"2026-12-01T08:00:00Z","kind":"meal"},{"id":2,"timestamp":"2026-12-01T10:00:00Z","kind":"meal"}]
+        """)
+        let changed = try events(#"[{"id":1,"timestamp":"2026-12-01T11:00:00Z","kind":"meal"}]"#)[0]
+        XCTAssertEqual(list.with(changed).map(\.id), [2, 1])
+        let new = try events(#"[{"id":3,"timestamp":"2026-12-01T09:00:00Z","kind":"meal"}]"#)[0]
+        XCTAssertEqual(list.with(new).map(\.id), [1, 3, 2])
+    }
+
+    func testSaveProblem() {
+        XCTAssertTrue(saveProblem(URLError(.timedOut)).contains("may have been saved"))
+        XCTAssertTrue(saveProblem(URLError(.networkConnectionLost)).contains("may have been saved"))
+        XCTAssertTrue(saveProblem(URLError(.cannotConnectToHost)).hasPrefix("Not saved"))
+        XCTAssertTrue(saveProblem(Server.Failure(error: "units too high")).hasPrefix("Not saved"))
+    }
+}
+
 final class FormattingTests: XCTestCase {
     func testUnits() {
         XCTAssertEqual(formatUnits(5), "5")

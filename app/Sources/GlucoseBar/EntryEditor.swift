@@ -20,6 +20,7 @@ struct EntryEditor: View {
     @State private var estimating = false
     // insulin
     @State private var units: Double
+    @State private var unitsEdited: Bool
     @State private var insulinType: String
     // exercise
     @State private var activity: String
@@ -27,6 +28,7 @@ struct EntryEditor: View {
     @State private var intensity: String
     // insulin logged together with a new meal
     @State private var suggestion: DoseSuggestion?
+    @State private var suggestionCarbs: Double?  // what the suggestion is for
     @State private var suggestionError: String?
     @State private var checkingHistory = false
     @State private var historyError: String?
@@ -48,6 +50,7 @@ struct EntryEditor: View {
         _carbs = State(initialValue: existing?.carbs)
         _estimate = State(initialValue: existing?.estimate)
         _units = State(initialValue: existing?.units ?? 1)
+        _unitsEdited = State(initialValue: existing != nil)
         _insulinType = State(initialValue: existing?.insulinType ?? "rapid")
         _activity = State(initialValue: existing?.activity ?? "walk")
         _minutes = State(initialValue: existing?.minutes ?? 30)
@@ -63,10 +66,22 @@ struct EntryEditor: View {
     /// Suggestions are for eating now, so they're hidden when logging something from earlier.
     private var suggestsDose: Bool { existing == nil && isMeal && abs(time.timeIntervalSinceNow) < 30 * 60 }
 
+    private var logsDose: Bool { existing == nil && isMeal && logDose }
+
+    /// The button says what it will log.
+    private var saveLabel: String {
+        if existing != nil { return "Save" }
+        switch kind {
+        case "meal": return "Add Meal" + (logsDose && doseUnits > 0 ? " and \(formatUnits(doseUnits)) u Rapid" : "")
+        case "exercise": return time > Date() ? "Plan Exercise" : "Add Exercise"
+        default: return "Add \(formatUnits(units)) u \(insulinType == "long" ? "Long-Acting" : "Rapid")"
+        }
+    }
+
     private var canSave: Bool {
         guard !saving else { return false }
         switch kind {
-        case "meal": return carbs != nil || !note.isEmpty || photo != nil || keepsPhoto
+        case "meal": return !(logsDose && doseUnits <= 0) && (carbs != nil || !note.isEmpty || photo != nil || keepsPhoto)
         case "exercise": return minutes > 0
         default: return units > 0
         }
@@ -88,20 +103,24 @@ struct EntryEditor: View {
                     }
                 }
                 if isMeal && existing == nil { doseSection }
-                if let error {
-                    Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                }
             }
             .formStyle(.grouped)
 
             Divider()
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .top], 16)
+            }
             HStack {
                 if existing != nil {
                     Button("Delete…", role: .destructive) { confirmDelete = true }
                 }
                 Spacer()
                 Button("Cancel") { timeEdited = false; dismiss() }.keyboardShortcut(.cancelAction)
-                Button(existing == nil ? "Add" : "Save") { Task { await save() } }
+                Button(saveLabel) { Task { await save() } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canSave)
             }
@@ -223,8 +242,10 @@ struct EntryEditor: View {
             }
             Toggle("Also log rapid insulin", isOn: $logDose)
             if logDose {
-                Stepper(value: Binding(get: { doseUnits }, set: { doseUnits = $0; doseEdited = true }), in: 0...50, step: 0.5) {
-                    LabeledContent("Units", value: "\(formatUnits(doseUnits)) u")
+                AmountField(label: "Units", unit: "u", value: Binding(get: { doseUnits }, set: { doseUnits = $0; doseEdited = true }),
+                            step: 0.5, max: 50)
+                if doseUnits <= 0 {
+                    Text("Set the units, or turn this off, to add the meal.").font(.footnote).foregroundStyle(.secondary)
                 }
             }
         } header: {
@@ -244,13 +265,19 @@ struct EntryEditor: View {
                 Text("Rapid-acting").tag("rapid")
                 Text("Long-acting").tag("long")
             }
-            LabeledContent("Units") {
-                HStack(spacing: 6) {
-                    TextField("Units", value: $units, format: .number)
-                        .labelsHidden()
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 56)
-                    Stepper("Units", value: $units, in: 0...100, step: 0.5).labelsHidden()
+            .onChange(of: insulinType) {
+                // Long-acting is usually the same every day, so start from the last one.
+                if !unitsEdited { units = insulinType == "long" ? store.entries.recentUnits("long").first ?? 1 : 1 }
+            }
+            let edited = Binding(get: { units }, set: { units = $0; unitsEdited = true })
+            AmountField(label: "Units", unit: "u", value: edited, step: 0.5, max: 100)
+            let recent = store.entries.recentUnits(insulinType)
+            if !recent.isEmpty {
+                LabeledContent("Recent") {
+                    HStack(spacing: 6) {
+                        ForEach(recent, id: \.self) { u in Button("\(formatUnits(u)) u") { edited.wrappedValue = u } }
+                    }
+                    .controlSize(.small)
                 }
             }
             TextField("Note", text: $note, prompt: Text("Optional"))
@@ -264,16 +291,7 @@ struct EntryEditor: View {
             Picker("Activity", selection: $activity) {
                 ForEach(Activity.allCases, id: \.self) { Label($0.name, systemImage: $0.symbol).tag($0.rawValue) }
             }
-            LabeledContent("Duration") {
-                HStack(spacing: 6) {
-                    TextField("Duration", value: $minutes, format: .number)
-                        .labelsHidden()
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 56)
-                    Text("min").foregroundStyle(.secondary)
-                    Stepper("Duration", value: $minutes, in: 0...600, step: 5).labelsHidden()
-                }
-            }
+            AmountField(label: "Duration", unit: "min", value: $minutes, step: 5, max: 600)
             Picker("Intensity", selection: $intensity) {
                 ForEach(intensities, id: \.self) { Text($0.capitalized).tag($0) }
             }
@@ -291,16 +309,27 @@ struct EntryEditor: View {
     private func loadSuggestion() async {
         checkingHistory = false
         historyError = nil
+        if suggestionCarbs != carbs {
+            // The old suggestion was for other carbs, so it mustn't show, or be logged, while the new one is worked out.
+            suggestion = nil
+            suggestionError = nil
+            suggestionCarbs = nil
+            if !doseEdited { doseUnits = 0 }
+        }
         guard suggestsDose, let carbs, carbs > 0 else { return }
         try? await Task.sleep(for: .milliseconds(400))  // typing
         guard !Task.isCancelled else { return }
         do {
             let s = try await store.doseSuggestion(carbs: carbs)
+            guard !Task.isCancelled else { return }
             suggestion = s
+            suggestionCarbs = carbs
             suggestionError = nil
             if !doseEdited { doseUnits = s.units }
         } catch {
+            guard !Task.isCancelled else { return }
             suggestion = nil
+            suggestionCarbs = nil
             suggestionError = error.localizedDescription
             return
         }
@@ -364,7 +393,7 @@ struct EntryEditor: View {
             if existing == nil { reset() }
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = saveProblem(error)
         }
     }
 
@@ -393,8 +422,14 @@ struct EntryEditor: View {
             event.insulinType = insulinType
         }
         try await store.addEvent(event)
-        if isMeal, logDose, doseUnits > 0 {
-            try await store.addEvent(.init(kind: "insulin", timestamp: time, units: doseUnits, insulinType: "rapid"))
+        if logsDose, doseUnits > 0 {
+            // The meal is saved by now, so a failure here mustn't leave the window open to add it again.
+            do {
+                try await store.addEvent(.init(kind: "insulin", timestamp: time, units: doseUnits, insulinType: "rapid"))
+            } catch {
+                store.alerts.post(id: "save", title: "The meal was saved, but check its insulin",
+                                  body: "\(formatUnits(doseUnits)) u rapid. \(saveProblem(error))")
+            }
         }
     }
 
@@ -426,9 +461,44 @@ struct EntryEditor: View {
     }
 
     private func reset() {
-        note = ""; photo = nil; carbs = nil; estimate = nil; units = 1; time = Date(); timeEdited = false
+        note = ""; photo = nil; carbs = nil; estimate = nil; units = 1; unitsEdited = false; insulinType = "rapid"; time = Date(); timeEdited = false
         activity = "walk"; minutes = 30; intensity = "moderate"
-        suggestion = nil; logDose = false; doseEdited = false; checkingHistory = false; historyError = nil
+        suggestion = nil; suggestionCarbs = nil; logDose = false; doseUnits = 0; doseEdited = false; checkingHistory = false; historyError = nil
+    }
+}
+
+/// An amount to type, or to change with the stepper. It counts as you type, so the save button always says what
+/// will be logged; while what's typed isn't an amount up to `max`, it counts as 0.
+struct AmountField: View {
+    let label: String
+    let unit: String
+    @Binding var value: Double
+    let step: Double
+    let max: Double
+    @State private var typed: String?
+
+    var body: some View {
+        LabeledContent(label) {
+            HStack(spacing: 6) {
+                TextField(label, text: Binding(get: { shown }, set: { text in
+                    guard text != shown else { return }
+                    typed = text
+                    value = parseAmount(text, max: max) ?? 0
+                }))
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 56)
+                Text(unit).foregroundStyle(.secondary)
+                Stepper(label, value: $value, in: 0...max, step: step).labelsHidden()
+            }
+        }
+    }
+
+    /// What was typed, unless the value has changed since (the stepper, a recent dose, a new suggestion).
+    private var shown: String {
+        if let typed, (parseAmount(typed, max: max) ?? 0) == value { return typed }
+        return formatUnits(value)
     }
 }
 

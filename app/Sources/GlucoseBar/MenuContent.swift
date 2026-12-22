@@ -11,25 +11,44 @@ struct MenuContent: View {
     @AppStorage("chartHours") private var chartHours = 12
     @AppStorage("useMmol") private var useMmol = false
     @AppStorage("alertLow") private var alertLow = 70
+    @State private var retrying = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 12) {
+                problem
                 current
                 GlucoseChart(store: store, hours: $chartHours)
                 statTiles
                 infoRows
                 recentEntries
-                if let err = store.fetchError ?? store.state?.error {
-                    Label(err, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                }
             }
             .padding([.horizontal, .top], 14)
             Divider().padding(.horizontal, 14)
             menu.padding(.horizontal, 5).padding(.bottom, 5)
         }
         .frame(width: 340)
+    }
+
+    /// Why there's no new data, above the reading so it isn't missed.
+    @ViewBuilder private var problem: some View {
+        if let err = store.fetchError ?? store.state?.error {
+            HStack {
+                Label(err, systemImage: "exclamationmark.triangle.fill").fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button(retrying ? "Trying…" : "Retry") {
+                    retrying = true
+                    Task { await store.refresh(); retrying = false }
+                }
+                .controlSize(.small)
+                .disabled(retrying)
+            }
+            .font(.callout)
+            .foregroundStyle(.red)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
     }
 
     // MARK: reading
@@ -50,7 +69,7 @@ struct MenuContent: View {
                     .foregroundStyle(store.color)
                     Text("Measured \(r.timestamp.formatted(.relative(presentation: .named)))")
                         .font(.caption).foregroundStyle(.secondary)
-                    if let fc = store.state?.forecast { forecastLine(fc) }
+                    if !store.isStale, let fc = store.state?.forecast { forecastLine(fc) }  // not from an old reading
                 }
             } else {
                 Text("No reading yet").font(.headline)

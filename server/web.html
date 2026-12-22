@@ -42,6 +42,7 @@
   .row > * { flex: 1; }
   .btn { border: 0; border-radius: 8px; padding: 9px 14px; font: inherit; cursor: pointer; background: var(--grid); color: var(--fg); }
   .btn.primary { background: var(--line); color: #fff; }
+  #save { flex: 1 1 100%; padding: 13px 14px; font-weight: 600; }
   .btn:disabled { opacity: .5; cursor: default; }
   .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
   .jhead { display: flex; gap: 8px; margin-bottom: 8px; }
@@ -86,12 +87,17 @@
   .dose td:last-child { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: 8px; }
   .check { display: flex; gap: 8px; align-items: center; margin: 10px 0 0; color: var(--fg); font-size: 15px; }
   .check input { width: auto; }
+  .recent { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  .recent .btn { padding: 5px 12px; }
+  .problem { display: flex; align-items: center; gap: 10px; background: var(--low); color: #fff; padding: 10px 12px 10px 18px; }
+  .problem span { flex: 1; }
   .btn.danger { color: var(--low); }
   .linkbtn { background: none; border: 0; color: var(--line); font: inherit; font-size: 13px; cursor: pointer; padding: 0; text-transform: none; letter-spacing: 0; }
 </style>
 </head>
 <body>
 <main>
+  <div class="card problem" id="problem" role="alert" style="display:none"><span id="problemText"></span><button class="btn" id="retry">Retry</button></div>
   <div class="card">
     <div class="now"><span class="value" id="value">–</span><span class="arrow" id="arrow"></span><span class="muted" id="delta"></span></div>
     <div class="muted" id="when">Loading…</div>
@@ -136,6 +142,7 @@
         <div><label for="units">Units</label><input id="units" type="number" inputmode="decimal" step="0.5" min="0" value="1"></div>
         <div><label for="itype">Type</label><select id="itype"><option value="rapid">Rapid-acting</option><option value="long">Long-acting</option></select></div>
       </div>
+      <div id="recentUnits" class="recent small muted"></div>
       <label for="insNote">Note</label>
       <input id="insNote" placeholder="Optional">
     </div>
@@ -152,7 +159,7 @@
     </div>
     <label for="time" id="timeLabel">Time</label>
     <input id="time" type="datetime-local">
-    <div class="actions"><button class="btn primary" id="save">Save</button><button class="btn danger" id="deleteEntry" style="display:none">Delete</button><span id="saveMsg" class="small muted"></span></div>
+    <div class="actions"><button class="btn primary" id="save">Save</button><button class="btn danger" id="deleteEntry" style="display:none">Delete</button><span id="saveMsg" class="small muted" role="status"></span></div>
   </div>
 
   <div class="card" id="meals">
@@ -490,6 +497,7 @@ $('genSummary').onclick = async () => {
 
 // --- logging ---
 let kind = 'meal', photoData = null, lastEstimate = null, editing = null, removePhoto = false, doseTimer = null, doseSeq = 0;
+let timeEdited = false, unitsEdited = false, doseEdited = false, doseCarbs = null;   // doseCarbs: what the suggested dose shown is for
 function setTime(date) {
   const d = new Date(date); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   $('time').value = d.toISOString().slice(0, 16);
@@ -504,12 +512,65 @@ function setKind(k) {
   $('exerciseForm').style.display = kind === 'exercise' ? '' : 'none';
   $('timeLabel').textContent = kind === 'exercise' ? 'Starts' : 'Time';
   setMaxTime();
+  showSave();
 }
+const amount = id => { const n = Number($(id).value); return n > 0 ? n : 0; };
+/** The button says what it will log. */
+function showSave() {
+  const dose = !editing && kind === 'meal' && $('alsoDose').checked ? amount('doseUnits') : 0;
+  $('save').textContent = editing ? 'Save changes'
+    : kind === 'meal' ? 'Add meal' + (dose ? ` and ${fmtU(dose)} u rapid` : '')
+    : kind === 'exercise' ? (new Date($('time').value) > Date.now() ? 'Plan exercise' : 'Add exercise')
+    : `Add ${fmtU(amount('units'))} u ${$('itype').value === 'long' ? 'long-acting' : 'rapid'}`;
+}
+/** Doses of this type logged lately, newest first. */
+function recentUnits(type) {
+  const units = entries.filter(e => e.kind === 'insulin' && (e.insulinType === 'long') === (type === 'long') && e.units > 0).reverse().slice(0, 20).map(e => e.units);
+  return [...new Set(units)].slice(0, 4);
+}
+function showRecentUnits() {
+  const list = recentUnits($('itype').value);
+  $('recentUnits').innerHTML = list.length ? 'Recent ' + list.map(u => `<button class="btn" type="button" data-units="${u}">${fmtU(u)} u</button>`).join('') : '';
+  document.querySelectorAll('[data-units]').forEach(b => b.onclick = () => { $('units').value = b.dataset.units; unitsEdited = true; formChanged(); });
+}
+$('units').addEventListener('input', () => { unitsEdited = true; });
+$('doseUnits').addEventListener('input', () => { doseEdited = true; });
+// Clicking an amount selects it, so typing replaces it.
+['units', 'doseUnits', 'minutes', 'carbs'].forEach(id => $(id).addEventListener('focus', () => $(id).select()));
+$('itype').addEventListener('change', () => {
+  // Long-acting is usually the same every day, so start from the last one.
+  if (!unitsEdited) $('units').value = $('itype').value === 'long' ? recentUnits('long')[0] ?? 1 : 1;
+  showRecentUnits();
+});
+
+// What's typed for a new entry is kept in this tab, so a reload (which phones do on their own) doesn't lose it.
+const DRAFT = ['mealNote', 'carbs', 'units', 'itype', 'insNote', 'activity', 'intensity', 'minutes', 'exNote'];
+function saveDraft() {
+  try {
+    if (editing) return;
+    sessionStorage.setItem('draft', JSON.stringify({ kind, slow: $('slow').checked, unitsEdited, values: DRAFT.map(id => $(id).value) }));
+  } catch (e) { /* storage turned off */ }
+}
+function clearDraft() { try { sessionStorage.removeItem('draft'); } catch (e) { /* storage turned off */ } }
+function restoreDraft() {
+  try {
+    const d = JSON.parse(sessionStorage.getItem('draft'));
+    if (!d) return;
+    DRAFT.forEach((id, i) => $(id).value = d.values[i]);
+    $('slow').checked = d.slow; unitsEdited = d.unitsEdited;
+    setKind(d.kind); showIntensityInfo(); updateDose();
+  } catch (e) { clearDraft(); }
+}
+function formChanged() { showSave(); saveDraft(); }
+$('log').addEventListener('input', formChanged);
+$('log').addEventListener('change', formChanged);
 // Exercise can be planned up to 6 hours ahead; meals and insulin up to an hour.
 function setMaxTime() { const d = new Date(Date.now() + (kind === 'exercise' ? 6 : 1) * 3600e3); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); $('time').max = d.toISOString().slice(0, 16); }
-document.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => { if (!editing) setKind(b.dataset.kind); });
+document.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => { if (!editing) { setKind(b.dataset.kind); saveDraft(); } });
 
-function resetForm() {
+/** `starting`: for an entry about to be edited; a new entry half filled in comes back afterwards. */
+function resetForm(starting) {
+  const wasEditing = !!editing;
   ['mealNote', 'carbs', 'insNote', 'exNote', 'photo'].forEach(id => $(id).value = '');
   $('units').value = 1; $('itype').value = 'rapid';
   $('activity').value = 'walk'; $('minutes').value = 30; $('intensity').value = 'moderate'; showIntensityInfo();
@@ -518,10 +579,14 @@ function resetForm() {
   $('logTitle').textContent = 'Log'; $('cancelEdit').style.display = 'none'; $('deleteEntry').style.display = 'none';
   $('alsoDose').checked = false; $('slow').checked = false;
   document.querySelectorAll('[data-kind]').forEach(x => x.disabled = false);
-  resetTime(); updateDose();
+  unitsEdited = doseEdited = false; doseCarbs = null; $('doseUnits').value = '';
+  timeEdited = false;
+  resetTime(); updateDose(); showRecentUnits(); showSave();
+  if (starting === true) return;
+  if (wasEditing) restoreDraft(); else clearDraft();
 }
 function startEdit(e) {
-  resetForm();
+  resetForm(true);
   editing = e;
   setKind(e.kind);
   document.querySelectorAll('[data-kind]').forEach(x => x.disabled = true);
@@ -536,14 +601,19 @@ function startEdit(e) {
   } else {
     $('units').value = e.units; $('itype').value = e.insulinType || 'rapid'; $('insNote').value = e.note || '';
   }
-  updateDose();
+  unitsEdited = true;
+  updateDose(); showRecentUnits(); showSave();
   $('log').scrollIntoView({ behavior: 'smooth' });
 }
 $('cancelEdit').onclick = resetForm;
 async function deleteEntry(e) {
   if (!e || !confirm(`Delete “${entryName(e)}”? This can't be undone.`)) return;
-  await fetch(`/events/${e.id}`, { method: 'DELETE' });
+  try {
+    const r = await fetch(`/events/${e.id}`, { method: 'DELETE' });
+    if (!r.ok) throw new Error(`Server error ${r.status}`);
+  } catch (err) { alert(`Couldn't delete the entry: ${err.message}`); return; }
   if (editing && editing.id === e.id) resetForm();
+  entries = entries.filter(x => x.id !== e.id); renderMeals();
   load();
 }
 $('deleteEntry').onclick = () => deleteEntry(editing);
@@ -579,6 +649,13 @@ function updateDose() {
   const ex = show && entries.filter(e => e.kind === 'exercise' && gap(e) <= (endT(e) < t ? 3 : 2) * 3600e3).sort((a, b) => gap(a) - gap(b))[0];
   $('exNear').style.display = ex ? '' : 'none';
   if (ex) $('exNear').textContent = `${act(ex)[0]} ${entryName(ex)}, ${planned(ex) ? 'planned for ' + fmtTime(ex.timestamp) : endT(ex) > Date.now() ? 'in progress' : 'ended at ' + fmtTime(endT(ex))}`;
+  if (doseCarbs !== carbs) {
+    // The old suggestion was for other carbs, so it mustn't show, or be logged, while the new one is worked out.
+    doseCarbs = null;
+    if (!doseEdited) $('doseUnits').value = '';
+    $('doseBox').innerHTML = '<span class="muted small">Working out a dose…</span>'; $('doseBox').style.display = '';
+    showSave();
+  }
   if (!show || !now || !(carbs > 0)) { $('doseBox').style.display = 'none'; return; }
   const render = (s, extra) => {
     const u = x => `${x >= 0 ? '+' : '−'}${fmtU(Math.abs(x))} u`;
@@ -595,7 +672,9 @@ function updateDose() {
       + `<details><summary class="small">How it's worked out</summary><table>${rows.map(([l, v]) => `<tr><td class="muted">${esc(l)}</td><td>${u(v)}</td></tr>`).join('')}<tr><td class="muted">Rounded down to the nearest half unit</td><td><b style="font-size:13px">${fmtU(s.units)} u</b></td></tr></table></details>`
       + '<div class="muted small" style="margin-top:6px">An estimate from your own logs, not medical advice.</div>';
     $('doseBox').style.display = '';
-    if (!$('alsoDose').checked) $('doseUnits').value = s.units;
+    doseCarbs = carbs;
+    if (!doseEdited) $('doseUnits').value = s.units;
+    showSave();
   };
   doseTimer = setTimeout(async () => {
     let s;
@@ -603,7 +682,7 @@ function updateDose() {
       const r = await fetch(`/dose?carbs=${carbs}&target=${DOSE_TARGET}&low=${LOW}&slow=${$('slow').checked ? 1 : 0}`);
       s = await r.json();
       if (!r.ok) throw new Error(s.error);
-    } catch (e) { $('doseBox').innerHTML = `<span class="muted small">${esc(e.message)}</span>`; $('doseBox').style.display = ''; return; }
+    } catch (e) { if (seq !== doseSeq) return; $('doseBox').innerHTML = `<span class="muted small">${esc(e.message)}</span>`; $('doseBox').style.display = ''; return; }
     if (seq !== doseSeq) return;
     // Then the AI's adjustment for how the same food went before, which needs something to match on.
     const note = $('mealNote').value.trim(), description = lastEstimate && lastEstimate.description;
@@ -620,7 +699,8 @@ function updateDose() {
 }
 $('carbs').oninput = updateDose;
 $('mealNote').oninput = updateDose;
-$('time').onchange = updateDose;
+$('time').onchange = () => { timeEdited = true; updateDose(); };
+$('slow').onchange = () => { doseCarbs = null; updateDose(); };
 updateDose();
 
 $('photo').onchange = () => {
@@ -652,11 +732,21 @@ $('estimate').onclick = async () => {
     $('carbs').value = Math.round(est.carbs);
     updateDose();
     if (!text) $('mealNote').value = est.description;
+    saveDraft();
     $('estimateResult').innerHTML = est.items.map(i => `${esc(i.name)}: ${Math.round(i.carbs)} g`).join('<br>')
       + `<br>Confidence: ${esc(est.confidence)}${est.note ? ' · ' + esc(est.note) : ''}`;
   } catch (e) { $('estimateResult').textContent = e.message; }
   $('estimate').disabled = false;
 };
+
+/** A saved entry in the journal right away, before the next load. */
+function showEntry(e) {
+  entries = entries.filter(x => x.id !== e.id).concat(e).sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+  renderMeals();
+}
+/** fetch fails with a TypeError when no answer came, and then the entry may be there: adding it again would log a dose twice. */
+const saveProblem = e => e instanceof TypeError
+  ? "The server didn't answer, so this may have been saved. Check the journal before trying again." : `Not saved: ${e.message}`;
 
 $('save').onclick = async () => {
   const body = { timestamp: new Date($('time').value).toISOString() };
@@ -673,28 +763,56 @@ $('save').onclick = async () => {
     Object.assign(body, { activity: $('activity').value, minutes: Number($('minutes').value), intensity: $('intensity').value, note: $('exNote').value.trim() || null });
     if (!(body.minutes > 0)) { $('saveMsg').textContent = 'Enter how many minutes.'; return; }
   }
-  $('save').disabled = true;
+  const alsoDose = !editing && kind === 'meal' && $('alsoDose').checked, dose = amount('doseUnits');
+  if (alsoDose && !dose) { $('saveMsg').textContent = 'Set the insulin units, or untick “Also log”.'; return; }
+  $('save').disabled = true; $('saveMsg').textContent = 'Saving…';
+  let done = 'Saved ✓';
   try {
     const r = editing
       ? await fetch(`/events/${editing.id}`, { method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(body) })
       : await fetch('/events', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ kind, ...body }) });
     if (!r.ok) throw new Error((await r.json()).error);
-    const dose = Number($('doseUnits').value);
-    if (!editing && kind === 'meal' && $('alsoDose').checked && dose > 0) {
-      await fetch('/events', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ kind: 'insulin', timestamp: body.timestamp, units: dose, insulinType: 'rapid' }) });
+    showEntry(await r.json());
+    if (alsoDose) {
+      // The meal is saved by now, so a failure here mustn't leave the form filled in to add it again.
+      try {
+        const i = await fetch('/events', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ kind: 'insulin', timestamp: body.timestamp, units: dose, insulinType: 'rapid' }) });
+        if (!i.ok) throw new Error((await i.json()).error);
+        showEntry(await i.json());
+      } catch (e) { done = `The meal was saved. Insulin (${fmtU(dose)} u): ${saveProblem(e)}`; }
     }
-    $('saveMsg').textContent = 'Saved ✓';
+    $('saveMsg').textContent = done;
     resetForm();
     load();
-    setTimeout(() => $('saveMsg').textContent = '', 3000);
-  } catch (e) { $('saveMsg').textContent = e.message; }
+    if (done === 'Saved ✓') setTimeout(() => { if ($('saveMsg').textContent === done) $('saveMsg').textContent = ''; }, 3000);
+  } catch (e) { $('saveMsg').textContent = saveProblem(e); }
   $('save').disabled = false;
 };
 
 const getJson = url => fetch(url).then(r => r.json());
-let loads = 0;
+let loads = 0, latest = null, unreachable = false;
+const STALE_MINUTES = 20;
+const isStale = r => Date.now() - Date.parse(r.timestamp) > (STALE_MINUTES + 1) * 60e3;
+/** The reading with its age, also while no new ones come: an old one loses its colour, and its forecast isn't shown. */
+function showReading() {
+  $('problem').style.display = unreachable || latest?.error ? '' : 'none';
+  $('problemText').textContent = unreachable ? 'Server unreachable' : latest?.error || '';
+  const r = latest?.reading;
+  if (!r) { $('when').textContent = latest || unreachable ? 'No reading yet' : 'Loading…'; return; }
+  const mins = Math.floor((Date.now() - Date.parse(r.timestamp)) / 60000), stale = isStale(r);
+  $('value').textContent = r.mgdl; $('value').style.color = stale ? 'var(--muted)' : color(r.mgdl);
+  $('arrow').textContent = r.arrow;
+  $('delta').textContent = r.delta == null ? 'mg/dL' : `mg/dL  ${r.delta >= 0 ? '+' : ''}${r.delta}`;
+  $('when').textContent = (mins < 1 ? 'Just now' : `${fmtMin(mins)} ago`) + (stale ? ' ⚠' : '');
+  document.title = stale ? `${r.mgdl} · ${fmtMin(mins)} ago` : `${r.mgdl} ${r.arrow} · Glucose`;
+  renderForecast(stale ? null : latest.forecast, latest.postExercise);
+  renderCorrection(stale ? null : latest.correction);
+}
+$('retry').onclick = () => load();
+setInterval(showReading, 20000);
 // `title` only: just the reading, for a tab in the background that shows it in its title.
 async function load(title = false) {
+  if (!editing && !timeEdited) { resetTime(); showSave(); }   // a new entry is for now, unless another time was picked
   const mine = ++loads;   // a newer load (another chart range, say) replaces this one
   [...seg.children].forEach(b => b.classList.toggle('on', b.textContent === hours + 'h'));
   try {
@@ -709,18 +827,9 @@ async function load(title = false) {
     const g = await getJson(`/glucose?hours=${hours}&high=${HIGH}&low=${LOW}&target=${DOSE_TARGET}`);
     if (mine !== loads) return;
     const r = g.reading;
-    if (r) {
-      const el = $('value');
-      el.textContent = r.mgdl; el.style.color = color(r.mgdl);
-      $('arrow').textContent = r.arrow;
-      $('delta').textContent = r.delta == null ? 'mg/dL' : `mg/dL  ${r.delta >= 0 ? '+' : ''}${r.delta}`;
-      const mins = Math.round((Date.now() - Date.parse(r.timestamp)) / 60000);
-      $('when').textContent = (mins < 1 ? 'Just now' : `${mins} min ago`) + (g.error ? ` · ${g.error}` : '');
-      document.title = mins > 20 ? `${r.mgdl} · ${mins} min ago` : `${r.mgdl} ${r.arrow} · Glucose`;
-    }
-    renderForecast(g.forecast, g.postExercise);
-    renderCorrection(g.correction);
-    draw(g.history, g.forecast, g.events || []);
+    latest = g; unreachable = false;
+    showReading();
+    draw(g.history, r && isStale(r) ? null : g.forecast, g.events || []);
     $('estimate').disabled = !g.aiAvailable;
     $('estimate').title = g.aiAvailable ? '' : "AI isn't set up on the server: see AI providers in the README.";
     if (title) return;
@@ -730,11 +839,11 @@ async function load(title = false) {
     meals = m; entries = en; exercise = ex;
     renderInsulin(entries.filter(e => Date.parse(e.timestamp) >= Date.now() - 24 * 3600e3));
     renderMeals();
-    setMaxTime();
+    setMaxTime(); showRecentUnits();
   } catch (e) {
     if (mine !== loads) return;
-    $('when').textContent = 'Server unreachable';
-    document.title = 'Glucose';
+    unreachable = true;
+    showReading();
   }
 }
 async function loadSettings() {
@@ -743,7 +852,8 @@ async function loadSettings() {
     if (t) ({ low: LOW, high: HIGH, doseTarget: DOSE_TARGET } = t);
   } catch (e) { /* older server: keep the defaults */ }
 }
-loadSettings().then(load);
+restoreDraft(); showSave();
+loadSettings().then(() => load());
 loadSummary();
 setInterval(() => load(document.hidden), 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });

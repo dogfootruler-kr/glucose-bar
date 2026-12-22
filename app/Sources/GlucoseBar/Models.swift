@@ -356,12 +356,45 @@ struct SummaryResponse: Decodable {
     let aiAvailable: Bool
 }
 
+extension [GlucoseEvent] {
+    /// With an entry added, or replaced if it's there already, in order of time.
+    func with(_ entry: GlucoseEvent) -> [GlucoseEvent] {
+        (filter { $0.id != entry.id } + [entry]).sorted { $0.timestamp < $1.timestamp }
+    }
+
+    /// The doses of one type logged lately, newest first and without repeats, to log again with a click.
+    func recentUnits(_ insulinType: String) -> [Double] {
+        var units: [Double] = []
+        let doses = reversed().filter { $0.isInsulin && ($0.insulinType == "long") == (insulinType == "long") && ($0.units ?? 0) > 0 }
+        for dose in doses.prefix(20) {
+            if let u = dose.units, !units.contains(u), units.count < 4 { units.append(u) }
+        }
+        return units
+    }
+}
+
+/// An amount as typed ("22", "4.5" or "4,5"); nil when it isn't a number from 0 to `max`.
+func parseAmount(_ text: String, max: Double) -> Double? {
+    let t = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+    guard !t.isEmpty, t.allSatisfy({ $0 == "." || ("0"..."9").contains($0) }), let value = Double(t), value <= max else { return nil }
+    return value
+}
+
+/// What to say when saving failed. If the answer got lost, the entry may be there, and adding it again would log a dose twice.
+func saveProblem(_ error: Error) -> String {
+    let neverSent: Set<URLError.Code> = [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet, .badURL, .unsupportedURL]
+    if let e = error as? URLError, !neverSent.contains(e.code) {
+        return "The server didn't answer, so this may have been saved. Check the journal before trying again."
+    }
+    return "Not saved: \(error.localizedDescription)"
+}
+
 struct ServerState: Decodable {
     let reading: Reading?
     let sensor: Sensor?
     let history: [Point]
     let forecast: Forecast?
-    let events: [GlucoseEvent]?
+    var events: [GlucoseEvent]?
     let postExercise: PostExercise?
     /// Whether to remind about a correction dose (servers from v1.5).
     let correction: CorrectionReminder?

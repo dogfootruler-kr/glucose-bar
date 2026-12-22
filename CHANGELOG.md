@@ -3,7 +3,7 @@
 Each release needs a section here, headed `## vX.Y.Z`, before its tag is pushed: the release
 workflow publishes that section as the release notes and stops if it's missing.
 
-## v1.6.0 — unreleased
+## v1.6.0 — 2026-12-22
 Android app:
 - Amounts can be typed: tap the units (or the exercise minutes) and enter the number, hold − or + to change it quickly, or tap one of your recent doses. A new long-acting entry starts at your last long-acting dose
 - One large button at the bottom, above the keyboard, saves the entry and says what it will log, such as "Add meal and 5 u rapid"; problems show right above it
@@ -12,6 +12,14 @@ Android app:
 - Opens with the last readings and journal, also without a connection, and only downloads what changed; meal photos are kept on the phone. Saved and deleted entries show at once
 - Pull down to refresh; connection problems show at the top with a Retry button; the page scrolls when you swipe up or down over the chart; the journal keeps its place and filter when you come back to it
 - The reading's age keeps counting while the server can't be reached, an old forecast is no longer shown, and times follow the phone's time zone while travelling
+
+Mac app and web page:
+- A new long-acting entry starts at your last long-acting dose, your recent doses can be picked with a click, and on the Mac the units added with a meal can be typed too
+- The save button says what it will log, such as "Add meal and 5 u rapid", and saved and deleted entries show at once
+- Changing the carbs no longer leaves the previous dose suggestion on screen, or in the dose to log, while the new one is worked out
+- If the server's answer gets lost while saving, they say the entry may have been saved. If a meal was saved but its insulin wasn't, they say so instead of leaving the meal to be added a second time. A failed delete is reported
+- Connection problems show at the top with a Retry button, and an old forecast is no longer shown
+- Web page: a half-written entry is still there after the page reloads or after editing another one (except its photo), a new entry's time stays at now while the page is open, and the reading's age keeps counting without a connection
 
 ## v1.5.2 — 2026-12-17
 - Mac app, faster with the same answers as before: everything is fetched at once instead of one after the other over connections kept open, with compressed answers, and what hasn't changed isn't downloaded or read again. Answers are read off the main thread, and timestamps much faster. Photos are decoded in the background, the journal's small ones at the size they're shown, and kept rather than downloaded each time they appear. The menu bar is redrawn only when it changes

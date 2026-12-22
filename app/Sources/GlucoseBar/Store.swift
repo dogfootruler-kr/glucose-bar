@@ -143,8 +143,8 @@ final class GlucoseStore: ObservableObject {
     }
 
     func addEvent(_ event: NewEvent) async throws {
-        let _: GlucoseEvent = try await send("POST", "/events", body: event)
-        await refresh()
+        show(try await send("POST", "/events", body: event))
+        Task { await refresh() }
     }
 
     /// Fields to change on an existing entry; nil fields are left out, so they stay as they are
@@ -186,15 +186,30 @@ final class GlucoseStore: ObservableObject {
     }
 
     func updateEvent(_ id: Int, _ change: EventChange) async throws {
-        let _: GlucoseEvent = try await send("PATCH", "/events/\(id)", body: change)
-        await refresh()
+        show(try await send("PATCH", "/events/\(id)", body: change))
+        Task { await refresh() }
+    }
+
+    /// Shows a saved entry right away, before the server's next answers include it.
+    private func show(_ entry: GlucoseEvent) {
+        entries = entries.with(entry)
+        if let events = state?.events { state?.events = events.with(entry) }
     }
 
     func deleteEvent(_ id: Int) async {
         var req = URLRequest(url: URL(string: "/events/\(id)", relativeTo: Self.server)!)
         req.httpMethod = "DELETE"
-        _ = try? await Server.session.data(for: req)
-        await refresh()
+        do {
+            let (_, response) = try await Server.session.data(for: req)
+            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                throw Server.Failure(error: "Server error \(http.statusCode)")
+            }
+            entries.removeAll { $0.id == id }
+            state?.events?.removeAll { $0.id == id }
+        } catch {
+            alerts.post(id: "delete", title: "The entry wasn't deleted", body: error.localizedDescription)
+        }
+        Task { await refresh() }
     }
 
     func entry(_ id: Int) -> GlucoseEvent? { entriesById[id] }
