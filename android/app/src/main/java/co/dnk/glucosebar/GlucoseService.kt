@@ -61,6 +61,7 @@ class GlucoseService : Service() {
             try {
                 Store.refresh(polling = true)
                 HealthImport.syncIfDue(this@GlucoseService)
+                GymVisits.askIfDue(this@GlucoseService)
                 Updater.checkIfDue(this@GlucoseService)
             } finally {
                 if (wakeLock.isHeld) wakeLock.release()

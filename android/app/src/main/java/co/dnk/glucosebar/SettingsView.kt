@@ -124,8 +124,19 @@ fun SettingsView(nav: Nav) {
             }
             OutlinedButton({ Alerts.sendTest(context) }) { Text("Send test alert") }
 
+            val hasGymApp = remember { GymVisits.isInstalled(context) }
+            if (HealthImport.isAvailable || hasGymApp) Section("Exercise")
+            if (hasGymApp) key(resumed) {
+                val allowed = GymVisits.isAllowed(context)
+                Status(
+                    "Ask to log ${GymVisits.APP} workouts",
+                    if (allowed) "On" else "Allow GlucoseBar to see when ${GymVisits.APP} is used, as it doesn't share gym workouts itself.",
+                    ok = allowed,
+                ) { context.startActivity(Intent(AndroidSettings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                Caption("When you open ${GymVisits.APP} on leaving the gym, a notification offers the time since you arrived as a workout. " +
+                    "Nothing is logged until you choose. GlucoseBar only looks at ${GymVisits.APP}.")
+            }
             if (HealthImport.isAvailable) {
-                Section("Exercise")
                 val found by HealthImport.status.collectAsState()
                 fun look() = scope.launch { HealthImport.sync(context.applicationContext, force = true) }
                 val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { resumed++; look() }

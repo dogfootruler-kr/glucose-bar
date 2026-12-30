@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -17,6 +18,12 @@
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
     <uses-permission android:name="android.permission.health.READ_DISTANCE" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
+
+    <!-- When the gym's app was used, to ask about logging the workout; only asked for in the settings. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+    <queries>
+        <package android:name="com.butfitseoul.managementuser" />
+    </queries>
 
     <!-- The server is plain HTTP, reached over Tailscale (which encrypts it). -->
     <application
@@ -69,6 +76,7 @@
         <receiver android:name=".SnoozeReceiver" android:exported="false" />
         <receiver android:name=".ResumeReceiver" android:exported="false" />
         <receiver android:name=".InstallReceiver" android:exported="false" />
+        <receiver android:name=".GymReceiver" android:exported="false" />
 
         <receiver android:name=".Widget" android:exported="true" android:label="Glucose">
             <intent-filter>

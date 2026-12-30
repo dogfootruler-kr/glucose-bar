@@ -153,6 +153,8 @@ Workouts from Health Connect are turned on in the Android app's settings, under 
 - One that's inside a longer session logged by hand is left out, as is the same workout from a second app.
 - One you delete stays deleted, and one you edit isn't changed again.
 
+Butfit doesn't share gym workouts with Health Connect. Instead, the Android app can ask about them: allow it to see app usage in the settings, under Exercise. When Butfit is opened when you arrive and again 20 minutes to 3 hours later, a notification offers the time in between as a workout. Nothing is logged until you pick an activity.
+
 The intensity is estimated from the average heart rate as a share of `maxHeartRate` (light under 64%, hard from 77%), otherwise from the speed, otherwise it's moderate. A common estimate for `maxHeartRate` is 220 minus your age.
 
 The defaults, changed under `"exercise"` in `config.json`:

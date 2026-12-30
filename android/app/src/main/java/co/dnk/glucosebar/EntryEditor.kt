@@ -144,8 +144,8 @@ private suspend fun mealPhoto(source: ImageDecoder.Source): MealPhoto? = withCon
 
 /** Adds a meal, insulin or exercise entry, or changes an existing one. */
 @Composable
-fun EntryEditor(nav: Nav, id: Int?) {
-    if (id == null) return EntryForm(nav, null)
+fun EntryEditor(nav: Nav, screen: Screen.Entry) {
+    val id = screen.id ?: return EntryForm(nav, null, screen.start?.let { Instant.ofEpochSecond(it) }, screen.minutes)
     val data by Store.data.collectAsState()
     // Kept as it was when editing started. After Android closed the app, it's there once the entries are loaded.
     val opened = remember(id) { arrayOfNulls<GlucoseEvent>(1) }
@@ -168,16 +168,16 @@ private val EstimateSaver = Saver<MealEstimate?, String>(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EntryForm(nav: Nav, existing: GlucoseEvent?) {
+private fun EntryForm(nav: Nav, existing: GlucoseEvent?, workoutStart: Instant? = null, workoutMinutes: Int? = null) {
     val data by Store.data.collectAsState()
     val settings by Store.settings.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     // Saveable, so an entry being written survives Android closing the app in the background, as it may with the camera open.
-    var kind by rememberSaveable { mutableStateOf(existing?.kind ?: "meal") }
-    var time by rememberSaveable { mutableStateOf(existing?.timestamp ?: Instant.now()) }
-    var timeChanged by rememberSaveable { mutableStateOf(false) }
+    var kind by rememberSaveable { mutableStateOf(existing?.kind ?: if (workoutStart != null) "exercise" else "meal") }
+    var time by rememberSaveable { mutableStateOf(existing?.timestamp ?: workoutStart ?: Instant.now()) }
+    var timeChanged by rememberSaveable { mutableStateOf(workoutStart != null) }
     var note by rememberSaveable { mutableStateOf(existing?.note.orEmpty()) }
     // meal
     var photo by remember { mutableStateOf<MealPhoto?>(null) }
@@ -193,9 +193,9 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?) {
     var insulinType by rememberSaveable { mutableStateOf(existing?.insulinType ?: "rapid") }
     // exercise
     var activity by rememberSaveable { mutableStateOf(existing?.exerciseActivity ?: Activity.Walk) }
-    var minutes by rememberSaveable { mutableStateOf(existing?.minutes ?: 30.0) }
+    var minutes by rememberSaveable { mutableStateOf(existing?.minutes ?: workoutMinutes?.toDouble() ?: 30.0) }
     var intensity by rememberSaveable { mutableStateOf(existing?.intensity ?: "moderate") }
-    var plan by rememberSaveable { mutableStateOf("now") }  // a new session is starting "now", "done" or for "later"
+    var plan by rememberSaveable { mutableStateOf(if (workoutStart != null) "done" else "now") }  // a new session is starting "now", "done" or for "later"
     // insulin logged together with a new meal
     var suggestion by remember { mutableStateOf<DoseSuggestion?>(null) }
     var suggestionCarbs by remember { mutableStateOf<Double?>(null) }  // what the suggestion is for

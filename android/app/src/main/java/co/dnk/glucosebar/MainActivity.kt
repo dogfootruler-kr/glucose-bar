@@ -36,7 +36,8 @@ import kotlinx.serialization.json.Json
 @Serializable
 sealed interface Screen {
     @Serializable data object Home : Screen
-    @Serializable data class Entry(val id: Int? = null) : Screen
+    /** An existing entry, a new one, or a new one for a workout from `start` (epoch seconds). */
+    @Serializable data class Entry(val id: Int? = null, val start: Long? = null, val minutes: Int? = null) : Screen
     @Serializable data object Journal : Screen
     @Serializable data class Detail(val id: Int) : Screen
     @Serializable data object Summary : Screen
@@ -70,7 +71,7 @@ class MainActivity : ComponentActivity() {
                 holder.SaveableStateProvider(page.key) {
                     when (val screen = page.screen) {
                         Screen.Home -> HomeScreen(nav)
-                        is Screen.Entry -> EntryEditor(nav, screen.id)
+                        is Screen.Entry -> EntryEditor(nav, screen)
                         Screen.Journal -> JournalView(nav)
                         is Screen.Detail -> EntryDetailScreen(nav, screen.id)
                         Screen.Summary -> SummaryView(nav)
@@ -120,6 +121,7 @@ class MainActivity : ComponentActivity() {
         val asked = if (intent.action == Intent.ACTION_VIEW_PERMISSION_USAGE) "settings" else intent.getStringExtra(EXTRA_SCREEN)
         val screen = when (asked) {
             "log" -> Screen.Entry()
+            "workout" -> Screen.Entry(start = intent.getLongExtra("start", 0), minutes = intent.getIntExtra("minutes", 0))
             "summary" -> Screen.Summary
             "settings" -> Screen.Settings
             else -> return
@@ -146,6 +148,14 @@ class MainActivity : ComponentActivity() {
         fun intent(context: Context, screen: String? = null): PendingIntent = PendingIntent.getActivity(
             context, screens.indexOf(screen),
             Intent(context, MainActivity::class.java).putExtra(EXTRA_SCREEN, screen).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        /** Opens a new entry filled in with a workout. */
+        fun workoutIntent(context: Context, visit: GymVisit): PendingIntent = PendingIntent.getActivity(
+            context, screens.size,
+            Intent(context, MainActivity::class.java).putExtra(EXTRA_SCREEN, "workout").putExtra("start", visit.start.epochSecond)
+                .putExtra("minutes", visit.minutes).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
     }

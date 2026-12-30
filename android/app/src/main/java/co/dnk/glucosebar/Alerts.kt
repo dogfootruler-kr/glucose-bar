@@ -23,6 +23,7 @@ object Alerts {
     /** Channels can't be changed after they're created, so the one made after Do Not Disturb access is granted is separate. */
     private const val URGENT_DND_CHANNEL = "urgent_dnd"
     const val UPDATE_CHANNEL = "updates"
+    const val WORKOUT_CHANNEL = "workouts"
     private const val SNOOZE_MINUTES = 30L
 
     /** Remembered in the settings, so a restart of the app doesn't post an alert again within 20 minutes. */
@@ -46,6 +47,9 @@ object Alerts {
             description = "High glucose, no data, and the weekly summary"
         })
         m.createNotificationChannel(NotificationChannel(UPDATE_CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT))
+        m.createNotificationChannel(NotificationChannel(WORKOUT_CHANNEL, "Workouts to log", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Asks to log a workout after a visit to the gym"
+        })
         urgentChannel(context)
     }
 
