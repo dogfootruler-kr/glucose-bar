@@ -111,6 +111,18 @@ final class GlucoseStore: ObservableObject {
         return (rapid, long)
     }
 
+    func foodToday() -> FoodTotal {
+        FoodTotal(entries.filter { Calendar.current.isDateInToday($0.timestamp) })
+    }
+
+    func profile() async throws -> ProfileResponse { try await fetch("/profile") }
+
+    func saveProfile(_ profile: Profile) async throws -> ProfileResponse {
+        let saved: ProfileResponse = try await send("POST", "/profile", body: profile)
+        state?.foodGoal = saved.goal
+        return saved
+    }
+
     /// Minutes of exercise done today, and the next planned session.
     func exerciseToday() -> (minutes: Double, next: GlucoseEvent?) {
         let start = Calendar.current.startOfDay(for: Date())
@@ -131,6 +143,9 @@ final class GlucoseStore: ObservableObject {
         var kind: String
         var timestamp: Date
         var carbs: Double?
+        var calories: Double?
+        var protein: Double?
+        var fat: Double?
         var units: Double?
         var insulinType: String?
         var activity: String?
@@ -150,11 +165,14 @@ final class GlucoseStore: ObservableObject {
     }
 
     /// Fields to change on an existing entry; nil fields are left out, so they stay as they are
-    /// (set `clearCarbs` or `removePhoto` to clear a value).
+    /// (list a field in `cleared`, or set `removePhoto`, to clear a value).
     struct EventChange: Encodable {
         var timestamp: Date?
         var carbs: Double?
-        var clearCarbs = false
+        var calories: Double?
+        var protein: Double?
+        var fat: Double?
+        var cleared: Set<CodingKeys> = []
         var units: Double?
         var insulinType: String?
         var activity: String?
@@ -169,7 +187,11 @@ final class GlucoseStore: ObservableObject {
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
             try c.encodeIfPresent(timestamp, forKey: .timestamp)
-            if clearCarbs { try c.encodeNil(forKey: .carbs) } else { try c.encodeIfPresent(carbs, forKey: .carbs) }
+            try c.encodeIfPresent(carbs, forKey: .carbs)
+            try c.encodeIfPresent(calories, forKey: .calories)
+            try c.encodeIfPresent(protein, forKey: .protein)
+            try c.encodeIfPresent(fat, forKey: .fat)
+            for key in cleared { try c.encodeNil(forKey: key) }
             try c.encodeIfPresent(units, forKey: .units)
             try c.encodeIfPresent(insulinType, forKey: .insulinType)
             try c.encodeIfPresent(activity, forKey: .activity)
@@ -183,7 +205,7 @@ final class GlucoseStore: ObservableObject {
         }
 
         enum CodingKeys: String, CodingKey {
-            case timestamp, carbs, units, insulinType, activity, minutes, intensity, note, photo, mediaType, removePhoto, estimate
+            case timestamp, carbs, calories, protein, fat, units, insulinType, activity, minutes, intensity, note, photo, mediaType, removePhoto, estimate
         }
     }
 

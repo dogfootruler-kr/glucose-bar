@@ -115,6 +115,8 @@ fun HomeScreen(nav: Nav) {
                 InProgress(data, settings, now)
                 Chart(data, settings, now)
                 StatTiles(data, settings)
+                val food = remember(data.entries, now) { data.foodToday() }
+                if (food.meals > 0 || data.state?.foodGoal != null) FoodToday(food, data.state?.foodGoal) { nav.open(Screen.Settings) }
                 InfoRows(data, settings, now)
                 Recent(data, settings, nav)
                 HorizontalDivider()

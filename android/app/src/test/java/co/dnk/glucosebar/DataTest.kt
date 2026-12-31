@@ -65,6 +65,21 @@ class DataTest {
         assertEquals(listOf("hard" to 45.0, "moderate" to 45.0, "moderate" to 30.0), list.map { it.intensity to it.minutes })
     }
 
+    @Test fun foodTodayAddsUpTodaysMeals() {
+        val noon = java.time.LocalDate.now().atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant()
+        val lunch = GlucoseEvent(1, noon, "meal", carbs = 60.0, calories = 650.0, protein = 30.0, fat = 20.0)
+        val d = Data(entries = listOf(lunch.copy(id = 0, timestamp = noon.minusSeconds(86_400)), lunch,
+            GlucoseEvent(2, noon, "meal", carbs = 15.0), entry(3, 0, 4.0)))
+        assertEquals(FoodTotal(meals = 2, missing = 1, calories = 650.0, protein = 30.0, fat = 20.0, carbs = 75.0), d.foodToday())
+    }
+
+    @Test fun estimatesFromBeforeCaloriesStillRead() {
+        val old = """{"description":"Toast","items":[{"name":"Bread","carbs":30}],"carbs":30,"confidence":"high","note":null}"""
+        val e = Store.json.decodeFromString<MealEstimate>(old)
+        assertNull(e.calories)
+        assertEquals("30 g carbs", e.items[0].amounts)
+    }
+
     @Test fun typedAmounts() {
         assertEquals(22.0, parseAmount("22", 100.0)!!, 0.0)
         assertEquals(4.5, parseAmount(" 4,5", 100.0)!!, 0.0)

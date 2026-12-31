@@ -35,6 +35,13 @@
   .tip b { font-variant-numeric: tabular-nums; }
   .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
   .stats b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .kcal b { font-size: 22px; font-variant-numeric: tabular-nums; }
+  .bar { height: 6px; border-radius: 3px; background: var(--grid); overflow: hidden; margin: 6px 0; }
+  .bar i { display: block; height: 100%; border-radius: 3px; background: var(--meal); }
+  .macros { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 10px; font-size: 13px; }
+  .macros b { font-variant-numeric: tabular-nums; }
+  #goalBox { margin-top: 12px; }
+  #goalBox > summary { cursor: pointer; color: var(--line); font-size: 13px; }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; }
   label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); }
   input, select, textarea { width: 100%; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--grid); border-radius: 8px; padding: 8px 10px; }
@@ -115,6 +122,30 @@
     </div>
   </div>
 
+  <div class="card" id="food">
+    <h2>Food today</h2>
+    <div id="foodToday" class="muted small">Loading…</div>
+    <details id="goalBox">
+      <summary id="goalTitle">Daily goal</summary>
+      <div class="row">
+        <div><label for="pSex">Sex</label><select id="pSex"><option value="">–</option><option value="female">Female</option><option value="male">Male</option></select></div>
+        <div><label for="pYear">Year of birth</label><input id="pYear" type="number" inputmode="numeric" placeholder="e.g. 1985"></div>
+      </div>
+      <div class="row">
+        <div><label for="pHeight">Height (cm)</label><input id="pHeight" type="number" inputmode="decimal"></div>
+        <div><label for="pWeight">Weight (kg)</label><input id="pWeight" type="number" inputmode="decimal" step="0.1"></div>
+      </div>
+      <label for="pActivity">Usual activity, workouts included</label>
+      <select id="pActivity"><option value="">–</option><option value="sedentary">Mostly sitting, little exercise</option><option value="light">Light: exercise 1 to 3 days a week</option><option value="moderate">Moderate: exercise 3 to 5 days a week</option><option value="active">Active: exercise 6 or 7 days a week</option><option value="veryActive">Very active: physical job or training twice a day</option></select>
+      <div class="row">
+        <div><label for="pGoal">Weight goal</label><select id="pGoal"><option value="lose">Lose weight</option><option value="keep" selected>Keep my weight</option><option value="gain">Gain weight</option></select></div>
+        <div><label for="pCalories">My own goal (kcal)</label><input id="pCalories" type="number" inputmode="numeric" placeholder="Calculated"></div>
+      </div>
+      <div class="actions"><button class="btn primary" id="saveProfile">Save goal</button><span id="profileMsg" class="small muted" role="status"></span></div>
+      <div class="muted small" style="margin-top:8px">A general estimate for adults (Mifflin-St Jeor), not medical advice. If your care team gave you a goal, or you're pregnant or have kidney disease, use theirs. It doesn't change insulin suggestions. Saved on your own server.</div>
+    </details>
+  </div>
+
   <div class="card" id="log">
     <h2><span id="logTitle">Log</span> <button class="linkbtn" id="cancelEdit" style="display:none">Cancel edit</button></h2>
     <div class="seg" id="kind">
@@ -128,10 +159,15 @@
       <img id="preview" class="preview" alt="">
       <label for="mealNote">What did you eat?</label>
       <input id="mealNote" placeholder="e.g. Kimchi jjigae with rice">
-      <div class="actions"><button class="btn" id="estimate">✨ Estimate carbs</button></div>
+      <div class="actions"><button class="btn" id="estimate">✨ Estimate carbs and calories</button></div>
       <div id="estimateResult" class="small muted"></div>
       <label for="carbs">Carbs (g)</label>
       <input id="carbs" type="number" inputmode="decimal" min="0">
+      <div class="row">
+        <div><label for="calories">Calories (kcal)</label><input id="calories" type="number" inputmode="decimal" min="0"></div>
+        <div><label for="protein">Protein (g)</label><input id="protein" type="number" inputmode="decimal" min="0"></div>
+        <div><label for="fat">Fat (g)</label><input id="fat" type="number" inputmode="decimal" min="0"></div>
+      </div>
       <label class="check small" title="High in fat or protein (pizza, curry, a big steak): its carbs are counted as absorbing over 5 hours"><input type="checkbox" id="slow"> Slow meal (high fat or protein)</label>
       <div id="exNear" class="small muted" style="display:none; margin-top:10px"></div>
       <div id="doseBox" class="dose" style="display:none"></div>
@@ -341,6 +377,56 @@ function renderInsulin(events) {
     next ? `Planned: ${act(next)[1].toLowerCase()} at ${fmtTime(next.timestamp)}` : null].filter(Boolean).join(' · ');
 }
 
+// --- calories, protein, fat and carbs of the day ---
+const FOOD = ['calories', 'protein', 'fat'];
+const num = n => Math.round(n).toLocaleString();
+let foodGoal = null;
+function sumFood(list) {
+  const eaten = list.filter(e => e.kind === 'meal');
+  const sum = key => eaten.reduce((n, e) => n + (e[key] || 0), 0);
+  return { meals: eaten.length, missing: eaten.filter(e => e.calories == null).length,
+           calories: sum('calories'), protein: sum('protein'), fat: sum('fat'), carbs: sum('carbs') };
+}
+function renderFood() {
+  const today = new Date().toDateString(), f = sumFood(entries.filter(e => dayKey(e.timestamp) === today)), g = foodGoal;
+  const bar = key => g ? `<div class="bar"><i style="width:${Math.min(100, f[key] / g[key] * 100)}%"></i></div>` : '';
+  const left = g ? g.calories - f.calories : 0;
+  $('foodToday').className = '';
+  $('foodToday').innerHTML = `<div class="kcal"><b>${num(f.calories)}</b> <span class="muted">${g ? `of ${num(g.calories)} kcal recommended · ${num(Math.abs(left))} ${left >= 0 ? 'left' : 'over'}` : 'kcal'}</span></div>${bar('calories')}`
+    + `<div class="macros">${[['Protein', 'protein'], ['Fat', 'fat'], ['Carbs', 'carbs']].map(([name, key]) =>
+      `<div><span class="muted">${name}</span><br><b>${num(f[key])}</b><span class="muted">${g ? ` / ${num(g[key])}` : ''} g</span>${bar(key)}</div>`).join('')}</div>`
+    + (f.missing ? `<div class="muted small" style="margin-top:8px">${f.missing} of ${f.meals} meal${f.meals === 1 ? '' : 's'} without calories, so the real total is higher.</div>` : '');
+  $('goalTitle').textContent = g ? 'Daily goal' : 'Set your recommended calories';
+}
+const PROFILE = { pSex: 'sex', pYear: 'birthYear', pHeight: 'heightCm', pWeight: 'weightKg', pActivity: 'activity', pGoal: 'goal', pCalories: 'calories' };
+const PROFILE_TEXT = ['sex', 'activity', 'goal'];
+$('goalBox').ontoggle = async () => {
+  if (!$('goalBox').open) return;
+  $('saveProfile').disabled = true;   // not before what's saved is shown, or it would be replaced
+  $('profileMsg').textContent = '';
+  try {
+    const r = await fetch('/profile');
+    if (!r.ok) throw new Error(`Server error ${r.status}`);
+    const p = (await r.json()).profile || {};
+    for (const [id, key] of Object.entries(PROFILE)) $(id).value = p[key] ?? (key === 'goal' ? 'keep' : '');
+    $('saveProfile').disabled = false;
+  } catch (e) { $('profileMsg').textContent = `Couldn't load your goal: ${e.message}`; }
+};
+$('saveProfile').onclick = async () => {
+  const body = {};
+  for (const [id, key] of Object.entries(PROFILE)) body[key] = $(id).value === '' ? null : PROFILE_TEXT.includes(key) ? $(id).value : Number($(id).value);
+  $('saveProfile').disabled = true;
+  try {
+    const r = await fetch('/profile', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) });
+    const answer = await r.json();
+    if (!r.ok) throw new Error(answer.error);
+    foodGoal = answer.goal;
+    renderFood();
+    $('profileMsg').textContent = foodGoal ? `Saved: ${num(foodGoal.calories)} kcal a day` : 'Saved. Fill in the rest, or type your own goal, to get a recommendation.';
+  } catch (e) { $('profileMsg').textContent = `Not saved: ${e.message}`; }
+  $('saveProfile').disabled = false;
+};
+
 const VERDICTS = { ok: ['Dose about right', 'var(--ok)'], tooLittle: ['Dose too low', 'var(--high)'], tooMuch: ['Dose too high', 'var(--high)'] };
 let jFilter = 'all', expanded = null, showAll = false;
 const openDays = new Set(), closedDays = new Set();
@@ -359,7 +445,8 @@ function dayTotals(list) {
     else if (e.kind === 'exercise') planned(e) ? (plan += e.minutes) : (moved += e.minutes);
     else if (e.insulinType === 'long') long += e.units || 0; else rapid += e.units || 0;
   }
-  return [carbs ? `${Math.round(carbs)} g` : null, rapid ? `${fmtU(rapid)} u rapid` : null, long ? `${fmtU(long)} u long` : null,
+  const kcal = sumFood(list).calories;
+  return [kcal ? `${num(kcal)} kcal` : null, carbs ? `${Math.round(carbs)} g carbs` : null, rapid ? `${fmtU(rapid)} u rapid` : null, long ? `${fmtU(long)} u long` : null,
     moved ? `${fmtMin(moved)} exercise` : null, plan ? `${fmtMin(plan)} planned` : null].filter(Boolean).join(' · ');
 }
 function exerciseHTML(e, when, open, actions) {
@@ -396,9 +483,11 @@ function entryHTML(e, byId, withDay) {
   const badge = sc != null
     ? `<div class="score" style="color:${sc >= 80 ? 'var(--ok)' : sc >= 50 ? 'var(--high)' : 'var(--low)'}">${sc}<small style="color:${v ? v[1] : 'var(--muted)'}">${v ? v[0] : i.complete ? '' : 'so far'}</small></div>`
     : '';
-  const bits = [when, e.carbs != null ? `${Math.round(e.carbs)} g` : null, d && d.units ? `${fmtU(d.units)} u` : null, m && m.exercise ? 'with exercise' : null].filter(Boolean).join(' · ');
+  const bits = [when, e.carbs != null ? `${Math.round(e.carbs)} g` : null, e.calories != null ? `${num(e.calories)} kcal` : null, d && d.units ? `${fmtU(d.units)} u` : null, m && m.exercise ? 'with exercise' : null].filter(Boolean).join(' · ');
   const img = e.photo ? `<img class="thumb" src="${e.photo}" alt="" loading="lazy">` : '<div class="thumb meal">🍽</div>';
   const facts = [];
+  const food = [e.protein != null ? `Protein ${num(e.protein)} g` : null, e.fat != null ? `Fat ${num(e.fat)} g` : null].filter(Boolean);
+  if (food.length) facts.push(food.join(' · '));
   if (i) {
     facts.push(`Rose ${i.earlyRise ?? i.rise} in the first 90 min, peak ${i.peak} after ${i.minutesToPeak} min`);
     if (i.minutesAboveHigh) facts.push(`${i.minutesAboveHigh} min above range`);
@@ -609,7 +698,7 @@ function showRecentUnits() {
 $('units').addEventListener('input', () => { unitsEdited = true; });
 $('doseUnits').addEventListener('input', () => { doseEdited = true; });
 // Clicking an amount selects it, so typing replaces it.
-['units', 'doseUnits', 'minutes', 'carbs'].forEach(id => $(id).addEventListener('focus', () => $(id).select()));
+['units', 'doseUnits', 'minutes', 'carbs', ...FOOD].forEach(id => $(id).addEventListener('focus', () => $(id).select()));
 $('itype').addEventListener('change', () => {
   // Long-acting is usually the same every day, so start from the last one.
   if (!unitsEdited) $('units').value = $('itype').value === 'long' ? recentUnits('long')[0] ?? 1 : 1;
@@ -617,7 +706,7 @@ $('itype').addEventListener('change', () => {
 });
 
 // What's typed for a new entry is kept in this tab, so a reload (which phones do on their own) doesn't lose it.
-const DRAFT = ['mealNote', 'carbs', 'units', 'itype', 'insNote', 'activity', 'intensity', 'minutes', 'exNote'];
+const DRAFT = ['mealNote', 'carbs', 'units', 'itype', 'insNote', 'activity', 'intensity', 'minutes', 'exNote', ...FOOD];
 function saveDraft() {
   try {
     if (editing) return;
@@ -629,7 +718,7 @@ function restoreDraft() {
   try {
     const d = JSON.parse(sessionStorage.getItem('draft'));
     if (!d) return;
-    DRAFT.forEach((id, i) => $(id).value = d.values[i]);
+    DRAFT.forEach((id, i) => $(id).value = d.values[i] ?? '');
     $('slow').checked = d.slow; unitsEdited = d.unitsEdited; plan = d.plan || 'now';
     setKind(d.kind); showIntensityInfo(); updateDose();
   } catch (e) { clearDraft(); }
@@ -644,7 +733,7 @@ document.querySelectorAll('[data-kind]').forEach(b => b.onclick = () => { if (!e
 /** `starting`: for an entry about to be edited; a new entry half filled in comes back afterwards. */
 function resetForm(starting) {
   const wasEditing = !!editing;
-  ['mealNote', 'carbs', 'insNote', 'exNote', 'photo'].forEach(id => $(id).value = '');
+  ['mealNote', 'carbs', ...FOOD, 'insNote', 'exNote', 'photo'].forEach(id => $(id).value = '');
   $('units').value = 1; $('itype').value = 'rapid';
   $('activity').value = 'walk'; $('minutes').value = 30; $('intensity').value = 'moderate'; showIntensityInfo();
   photoData = null; lastEstimate = null; removePhoto = false; editing = null;
@@ -668,6 +757,7 @@ function startEdit(e) {
   setTime(e.timestamp); showPlan();
   if (e.kind === 'meal') {
     $('mealNote').value = e.note || ''; $('carbs').value = e.carbs ?? ''; $('slow').checked = !!e.slow;
+    FOOD.forEach(key => $(key).value = e[key] ?? '');
     if (e.photo) { $('preview').src = e.photo; $('preview').style.display = 'block'; }
   } else if (e.kind === 'exercise') {
     $('activity').value = e.activity || 'other'; $('minutes').value = e.minutes; $('intensity').value = e.intensity || 'moderate'; $('exNote').value = e.note || ''; showIntensityInfo();
@@ -686,7 +776,7 @@ async function deleteEntry(e) {
     if (!r.ok) throw new Error(`Server error ${r.status}`);
   } catch (err) { alert(`Couldn't delete the entry: ${err.message}`); return; }
   if (editing && editing.id === e.id) resetForm();
-  entries = entries.filter(x => x.id !== e.id); renderMeals();
+  entries = entries.filter(x => x.id !== e.id); renderMeals(); renderFood();
   load();
 }
 $('deleteEntry').onclick = () => deleteEntry(editing);
@@ -803,10 +893,11 @@ $('estimate').onclick = async () => {
     if (!r.ok) throw new Error(est.error);
     lastEstimate = est;
     $('carbs').value = Math.round(est.carbs);
+    FOOD.forEach(key => $(key).value = est[key] == null ? '' : Math.round(est[key]));
     updateDose();
     if (!text) $('mealNote').value = est.description;
     saveDraft();
-    $('estimateResult').innerHTML = est.items.map(i => `${esc(i.name)}: ${Math.round(i.carbs)} g`).join('<br>')
+    $('estimateResult').innerHTML = est.items.map(i => `${esc(i.name)}: ${Math.round(i.carbs)} g carbs${i.calories != null ? `, ${num(i.calories)} kcal` : ''}`).join('<br>')
       + `<br>Confidence: ${esc(est.confidence)}${est.note ? ' · ' + esc(est.note) : ''}`;
   } catch (e) { $('estimateResult').textContent = e.message; }
   $('estimate').disabled = false;
@@ -815,7 +906,7 @@ $('estimate').onclick = async () => {
 /** A saved entry in the journal right away, before the next load. */
 function showEntry(e) {
   entries = entries.filter(x => x.id !== e.id).concat(e).sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
-  renderMeals();
+  renderMeals(); renderFood();
 }
 /** fetch fails with a TypeError when no answer came, and then the entry may be there: adding it again would log a dose twice. */
 const saveProblem = e => e instanceof TypeError
@@ -826,6 +917,11 @@ $('save').onclick = async () => {
   if (kind === 'meal') {
     Object.assign(body, { note: $('mealNote').value.trim() || null, carbs: $('carbs').value ? Number($('carbs').value) : null,
                           slow: $('slow').checked });
+    // Only what was typed or changed: the server fills in the ones it isn't told.
+    for (const key of FOOD) {
+      const value = $(key).value === '' ? null : Number($(key).value);
+      if (value !== ((editing && editing[key]) ?? null)) body[key] = value;
+    }
     if (photoData) Object.assign(body, { photo: photoData, mediaType: 'image/jpeg' });
     if (lastEstimate) body.estimate = lastEstimate;
     if (!body.note && body.carbs == null && !photoData && !(editing && editing.photo)) { $('saveMsg').textContent = 'Add a photo, description or carbs.'; return; }
@@ -903,6 +999,7 @@ async function load(title = false) {
     const r = g.reading;
     latest = g; unreachable = false;
     showReading();
+    foodGoal = g.foodGoal || null;
     draw(g.history, r && isStale(r) ? null : g.forecast, g.events || []);
     $('estimate').disabled = !g.aiAvailable;
     $('estimate').title = g.aiAvailable ? '' : "AI isn't set up on the server: see AI providers in the README.";
@@ -912,7 +1009,7 @@ async function load(title = false) {
     statBlock('today', st.today); statBlock('week', st.week);
     meals = m; entries = en; exercise = ex;
     renderInsulin(entries.filter(e => Date.parse(e.timestamp) >= Date.now() - 24 * 3600e3));
-    renderMeals();
+    renderMeals(); renderFood();
     setMaxTime(); showRecentUnits(); showRecentExercise(); updateCheck();
   } catch (e) {
     if (mine !== loads) return;

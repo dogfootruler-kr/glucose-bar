@@ -85,6 +85,9 @@ fun SettingsView(nav: Nav) {
             Text("Sensor lifetime")
             Segmented(listOf(14 to "14 days", 15 to "15 days (Libre 3 Plus)"), s.sensorDays) { d -> set { it.copy(sensorDays = d) } }
 
+            Section("Food goal")
+            GoalSettings(s.serverURL)
+
             Section("Notification")
             Toggle("Show change since 5 min ago", s.showDelta) { v -> set { it.copy(showDelta = v) } }
             Toggle("Show trend line", s.showSparkline) { v -> set { it.copy(showSparkline = v) } }

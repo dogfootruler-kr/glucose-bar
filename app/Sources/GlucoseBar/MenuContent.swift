@@ -20,6 +20,7 @@ struct MenuContent: View {
                 current
                 GlucoseChart(store: store, hours: $chartHours)
                 statTiles
+                foodToday
                 infoRows
                 recentEntries
             }
@@ -110,6 +111,13 @@ struct MenuContent: View {
             StatTile(title: "In range", today: today.map { "\($0.inRange)%" }, week: week.map { "\($0.inRange)%" })
             StatTile(title: "Average", today: today.map { store.format($0.average) }, week: week.map { store.format($0.average) })
             StatTile(title: "A1c est.", today: today.map { String(format: "%.1f%%", $0.gmi) }, week: week.map { String(format: "%.1f%%", $0.gmi) })
+        }
+    }
+
+    @ViewBuilder private var foodToday: some View {
+        let food = store.foodToday(), goal = store.state?.foodGoal
+        if food.meals > 0 || goal != nil {
+            FoodToday(food: food, goal: goal) { open("settings") }
         }
     }
 

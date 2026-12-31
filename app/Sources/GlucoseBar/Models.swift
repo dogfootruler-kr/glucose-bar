@@ -41,6 +41,9 @@ struct GlucoseEvent: Decodable, Identifiable, Hashable {
     let timestamp: Date
     let kind: String
     let carbs: Double?
+    let calories: Double?
+    let protein: Double?
+    let fat: Double?
     let units: Double?
     let insulinType: String?
     let note: String?
@@ -340,10 +343,22 @@ struct PostExercise: Decodable {
 }
 
 struct MealEstimate: Codable, Hashable {
-    struct Item: Codable, Hashable { let name: String; let carbs: Double }
+    struct Item: Codable, Hashable {
+        let name: String
+        let carbs: Double
+        let calories: Double?
+        let protein: Double?
+        let fat: Double?
+
+        var amounts: String { "\(Int(carbs)) g carbs" + (calories.map { " · \(formatAmount($0)) kcal" } ?? "") }
+    }
     let description: String
     let items: [Item]
     let carbs: Double
+    // Estimates from before calories were included don't have these.
+    let calories: Double?
+    let protein: Double?
+    let fat: Double?
     let confidence: String
     let note: String?
 }
@@ -437,6 +452,8 @@ struct ServerState: Decodable {
     let postExercise: PostExercise?
     /// Whether to remind about a correction dose (servers from v1.5).
     let correction: CorrectionReminder?
+    /// What's recommended to eat in a day, once the profile is filled in.
+    var foodGoal: FoodGoal?
     let aiAvailable: Bool?
     let error: String?
 }

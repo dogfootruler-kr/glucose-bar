@@ -36,6 +36,28 @@ final class EntryTests: XCTestCase {
         XCTAssertEqual(list[2].source?.meters, 3900)
     }
 
+    func testFoodTotal() throws {
+        let list = try events("""
+        [{"id":1,"timestamp":"2026-12-01T08:00:00Z","kind":"meal","carbs":60,"calories":650,"protein":30,"fat":20},
+         {"id":2,"timestamp":"2026-12-01T12:00:00Z","kind":"meal","carbs":15,
+          "estimate":{"description":"Toast","items":[{"name":"Bread","carbs":15}],"carbs":15,"confidence":"high","note":null}},
+         {"id":3,"timestamp":"2026-12-01T12:00:00Z","kind":"insulin","units":4}]
+        """)
+        let total = FoodTotal(list)
+        XCTAssertEqual([total.calories, total.protein, total.fat, total.carbs], [650, 30, 20, 75])
+        XCTAssertEqual([total.meals, total.missing], [2, 1])
+        XCTAssertEqual(list[1].estimate?.items[0].amounts, "15 g carbs")
+    }
+
+    func testClearedFieldsAreSentAsNull() throws {
+        var change = GlucoseStore.EventChange()
+        change.protein = 30
+        change.cleared = [.calories]
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(change)) as? [String: Any])
+        XCTAssertEqual(Set(sent.keys), ["protein", "calories"])
+        XCTAssertTrue(sent["calories"] is NSNull)
+    }
+
     func testExerciseCheck() throws {
         let c = try Server.decoder.decode(ExerciseCheck.self, from: Data(#"{"available":false,"reason":"No recent reading"}"#.utf8))
         XCTAssertEqual(c.reason, "No recent reading")

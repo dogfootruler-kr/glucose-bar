@@ -145,6 +145,9 @@ struct SettingsView: View {
                 do { learned = try await store.doseSuggestion(carbs: 0) } catch { learnedError = error.localizedDescription }
             }
 
+            GoalSettings(store: store)
+                .tabItem { Label("Food", systemImage: "fork.knife") }
+
             Form {
                 Section {
                     TextField("Server address", text: $serverURL, prompt: Text(GlucoseStore.localServer))

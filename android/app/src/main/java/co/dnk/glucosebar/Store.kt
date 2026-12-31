@@ -107,6 +107,11 @@ data class Data(
         return today.filter { it.isRapid }.sumOf { it.units ?: 0.0 } to today.filter { it.isLong }.sumOf { it.units ?: 0.0 }
     }
 
+    fun foodToday(): FoodTotal {
+        val start = startOfToday()
+        return FoodTotal.of(entries.filter { it.timestamp >= start && it.timestamp < start.plus(Duration.ofDays(1)) })
+    }
+
     /** Minutes of exercise done today, and the next planned session. */
     fun exerciseToday(): Pair<Double, GlucoseEvent?> {
         val start = startOfToday()
@@ -369,8 +374,7 @@ object Store {
     }
 
     suspend fun updateEvent(id: Int, change: EventBody) {
-        var body = json.encodeToJsonElement(change).jsonObject
-        if (change.clearCarbs) body = JsonObject(body + ("carbs" to JsonNull))
+        val body = JsonObject(json.encodeToJsonElement(change).jsonObject + change.cleared.associateWith { JsonNull })
         val changed: GlucoseEvent = send("PATCH", "/events/$id", body.toString())
         if (change.photo != null || change.removePhoto == true) {
             // A new photo has the same path as the one it replaces.
@@ -395,6 +399,14 @@ object Store {
 
     /** A message that shows whichever screen is open. */
     suspend fun toast(text: String) = withContext(Dispatchers.Main) { Toast.makeText(app, text, Toast.LENGTH_LONG).show() }
+
+    suspend fun profile(): ProfileResponse = get("/profile")
+
+    suspend fun saveProfile(profile: Profile): ProfileResponse {
+        val saved: ProfileResponse = send("POST", "/profile", json.encodeToString(Profile.serializer(), profile))
+        _data.update { it.copy(state = it.state?.copy(foodGoal = saved.goal)) }
+        return saved
+    }
 
     suspend fun doseSuggestion(carbs: Double): DoseSuggestion {
         val s = settings.value

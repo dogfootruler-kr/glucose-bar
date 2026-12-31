@@ -194,7 +194,9 @@ private fun DayHeader(day: LocalDate, entries: List<GlucoseEvent>) {
     val long = entries.filter { it.isLong }.sumOf { it.units ?: 0.0 }
     val exercise = entries.filter { it.isExercise && !it.isPlanned }.sumOf { it.minutes ?: 0.0 }
     val planned = entries.filter { it.isPlanned }.sumOf { it.minutes ?: 0.0 }
+    val calories = FoodTotal.of(entries).calories
     val totals = listOfNotNull(
+        if (calories > 0) "${formatAmount(calories)} kcal" else null,
         if (carbs > 0) "${carbs.toInt()} g carbs" else null,
         if (rapid > 0) "${formatUnits(rapid)} u rapid" else null,
         if (long > 0) "${formatUnits(long)} u long" else null,
@@ -220,6 +222,7 @@ fun EntryRow(data: Data, settings: Settings, entry: GlucoseEvent, modifier: Modi
         when (entry.kind) {
             "meal" -> {
                 entry.carbs?.let { add("${it.toInt()} g carbs") }
+                entry.calories?.let { add("${formatAmount(it)} kcal") }
                 meal?.dose?.takeIf { it.units > 0 }?.let { add("${formatUnits(it.units)} u") }
                 if (meal?.exercise != null) add("with exercise")
             }
@@ -363,10 +366,16 @@ private fun EntryDetail(data: Data, settings: Settings, entry: GlucoseEvent) {
     )
     if (entry.isMeal) {
         ResponseChart(data, settings, entry)
+        if (entry.calories != null || entry.protein != null || entry.fat != null) Facts("Nutrition") {
+            entry.calories?.let { Fact("Calories", "${formatAmount(it)} kcal") }
+            entry.protein?.let { Fact("Protein", "${formatAmount(it)} g") }
+            entry.fat?.let { Fact("Fat", "${formatAmount(it)} g") }
+            entry.carbs?.let { Fact("Carbs", "${formatAmount(it)} g") }
+        }
         meal?.let { MealFacts(it, settings) }
         entry.estimate?.let { estimate ->
             Facts("AI estimate") {
-                estimate.items.forEach { Fact(it.name, "${it.carbs.toInt()} g") }
+                estimate.items.forEach { Fact(it.name, it.amounts) }
                 estimate.note?.let { Caption(it) }
             }
         }

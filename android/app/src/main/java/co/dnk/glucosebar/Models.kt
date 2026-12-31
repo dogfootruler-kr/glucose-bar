@@ -92,6 +92,9 @@ data class GlucoseEvent(
     val timestamp: Time,
     val kind: String,
     val carbs: Double? = null,
+    val calories: Double? = null,
+    val protein: Double? = null,
+    val fat: Double? = null,
     val units: Double? = null,
     val insulinType: String? = null,
     val note: String? = null,
@@ -382,9 +385,15 @@ data class MealEstimate(
     val carbs: Double,
     val confidence: String,
     val note: String? = null,
+    // Estimates from before calories were included don't have these.
+    val calories: Double? = null,
+    val protein: Double? = null,
+    val fat: Double? = null,
 ) {
     @Serializable
-    data class Item(val name: String, val carbs: Double)
+    data class Item(val name: String, val carbs: Double, val calories: Double? = null, val protein: Double? = null, val fat: Double? = null) {
+        val amounts get() = "${carbs.toInt()} g carbs" + (calories?.let { " · ${formatAmount(it)} kcal" } ?: "")
+    }
 }
 
 @Serializable
@@ -403,6 +412,8 @@ data class ServerState(
     val postExercise: PostExercise? = null,
     /** Whether to remind about a correction dose (servers from v1.5). */
     val correction: CorrectionReminder? = null,
+    /** What's recommended to eat in a day, once the profile is filled in. */
+    val foodGoal: FoodGoal? = null,
     val aiAvailable: Boolean = false,
     val error: String? = null,
 )
@@ -433,6 +444,9 @@ data class EventBody(
     val kind: String? = null,
     val timestamp: Time? = null,
     val carbs: Double? = null,
+    val calories: Double? = null,
+    val protein: Double? = null,
+    val fat: Double? = null,
     val units: Double? = null,
     val insulinType: String? = null,
     val activity: String? = null,
@@ -445,8 +459,8 @@ data class EventBody(
     val estimate: MealEstimate? = null,
     /** Exercise that's starting now, so its length is a guess an imported workout may correct. */
     val started: Boolean? = null,
-    /** Sent as `"carbs": null` to clear the carbs on an existing meal. */
-    @kotlinx.serialization.Transient val clearCarbs: Boolean = false,
+    /** Fields sent as null, such as `"carbs": null`, to clear them on an existing meal. */
+    @kotlinx.serialization.Transient val cleared: Set<String> = emptySet(),
 )
 
 @Serializable

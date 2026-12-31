@@ -9,11 +9,13 @@ keeps every reading in a local SQLite database and serves it over HTTP.
   GET /export.csv             every stored reading
   GET/POST /events            meals, insulin and exercise
                               (POST {kind, timestamp?, carbs?, units?, insulinType?, activity?, minutes?, intensity?, note?, photo?,
-                               slow? or absorption? (minutes) for a meal})
+                               slow? or absorption? (minutes), calories?, protein?, fat? for a meal})
   PATCH /events/<id>          change fields (same as POST; "removePhoto": true drops the photo)
   DELETE /events/<id>
   GET /photos/<id>            meal photo
-  POST /meals/estimate        {photo?, mediaType?, text?} -> AI carb estimate
+  POST /meals/estimate        {photo?, mediaType?, text?} -> AI estimate of the carbs, calories, protein and fat
+  GET/POST /profile           {sex, birthYear, heightCm, weightKg, activity, goal, calories?} and the recommended calories,
+                              protein, fat and carbs a day that follow from it (also "foodGoal" in /glucose)
   GET /meals?days=30&high=180 meals with their glucose impact and how the insulin dose worked out
   GET /exercise?days=30&low=70 exercise with how glucose responded, during and in the 12 h after
   GET /exercise/check?activity=walk&minutes=30&intensity=moderate&low=70&start=...
@@ -66,6 +68,7 @@ import dosing
 import exercise
 import insights
 import localtime
+import nutrition
 
 CONFIG_PATH = os.path.expanduser("~/.config/freestyle-bar/config.json")
 DATA_DIR = os.path.expanduser("~/Library/Application Support/freestyle-bar")
@@ -117,10 +120,12 @@ def connect():
     conn.execute("""CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL,
         carbs REAL, units REAL, insulin_type TEXT, note TEXT, photo TEXT, estimate TEXT,
-        activity TEXT, minutes REAL, intensity TEXT, absorption REAL, source TEXT)""")
+        activity TEXT, minutes REAL, intensity TEXT, absorption REAL, source TEXT,
+        calories REAL, protein REAL, fat REAL, nutrition_source TEXT)""")
     columns = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
-    for col, kind in (("activity", "TEXT"), ("minutes", "REAL"), ("intensity", "TEXT"), ("absorption", "REAL"), ("source", "TEXT")):
-        if col not in columns:  # databases from before exercise, slow meals or imports were logged
+    for col, kind in (("activity", "TEXT"), ("minutes", "REAL"), ("intensity", "TEXT"), ("absorption", "REAL"), ("source", "TEXT"),
+                      ("calories", "REAL"), ("protein", "REAL"), ("fat", "REAL"), ("nutrition_source", "TEXT")):
+        if col not in columns:  # databases from before exercise, slow meals, imports or calories were logged
             conn.execute(f"ALTER TABLE events ADD COLUMN {col} {kind}")
     conn.execute("""CREATE TABLE IF NOT EXISTS summaries (
         id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL,
@@ -129,6 +134,7 @@ def connect():
     # event_id is NULL for ones another entry already covers; entry is what was last put in the log (JSON).
     conn.execute("""CREATE TABLE IF NOT EXISTS imports (
         external_id TEXT PRIMARY KEY, event_id INTEGER, entry TEXT)""")
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")   # value: JSON
     conn.execute("CREATE INDEX IF NOT EXISTS events_ts ON events (ts)")
     conn.commit()
     return conn
@@ -214,6 +220,7 @@ def event_json(r):
         "id": r["id"], "ts": r["ts"], "timestamp": iso(r["ts"]), "kind": r["kind"],
         "carbs": r["carbs"], "units": r["units"], "insulinType": r["insulin_type"], "note": r["note"],
         "activity": r["activity"], "minutes": r["minutes"], "intensity": r["intensity"],
+        "calories": r["calories"], "protein": r["protein"], "fat": r["fat"],
         "absorption": r["absorption"], "slow": bool(r["absorption"] and r["absorption"] > dosing.CARB_MINUTES),
         # Photos left behind on another computer aren't offered (the row still names them).
         "photo": f"/photos/{r['id']}" if r["photo"] and os.path.exists(os.path.join(PHOTO_DIR, r["photo"])) else None,
@@ -268,19 +275,25 @@ def add_event(body):
     if kind == "exercise":
         exercise.validate({**body, "ts": ts}, time.time())
     absorption = absorption_of(body) if kind == "meal" else None
+    food = nutrition.amounts(body) if kind == "meal" else {}
+    known = any(v is not None for v in food.values())
     with db() as conn:
         cur = conn.execute(
-            """INSERT INTO events (ts, kind, carbs, units, insulin_type, note, estimate, activity, minutes, intensity, absorption, source)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            """INSERT INTO events (ts, kind, carbs, units, insulin_type, note, estimate, activity, minutes, intensity, absorption, source,
+                                   calories, protein, fat, nutrition_source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (ts, kind, body.get("carbs"), body.get("units"), body.get("insulinType"), (body.get("note") or "").strip() or None,
              json.dumps(body["estimate"]) if body.get("estimate") else None,
              body.get("activity"), body.get("minutes"), body.get("intensity"), absorption,
-             json.dumps({"kind": "started"}) if kind == "exercise" and body.get("started") else None))
+             json.dumps({"kind": "started"}) if kind == "exercise" and body.get("started") else None,
+             food.get("calories"), food.get("protein"), food.get("fat"), "logged" if known else None))
         eid = cur.lastrowid
         if body.get("photo"):
             save_photo(conn, eid, body)
         row = conn.execute("SELECT * FROM events WHERE id = ?", (eid,)).fetchone()
     bump_events()
+    if kind == "meal" and not known:
+        nutrition_wanted.set()
     return event_json(row)
 
 
@@ -314,6 +327,13 @@ def update_event(eid, body):
             sets["estimate"] = json.dumps(body["estimate"]) if body["estimate"] else None
         if row["kind"] == "meal" and ("slow" in body or "absorption" in body):
             sets["absorption"] = absorption_of(body)
+        if row["kind"] == "meal":
+            food = nutrition.amounts(body)
+            if food:
+                sets.update(food, nutrition_source="logged")
+            elif row["nutrition_source"] != "logged" and any(k in sets and sets[k] != row[k] for k in ("note", "carbs")):
+                sets["nutrition_source"] = None   # it's other food now, so what was filled in is worked out again
+                nutrition_wanted.set()
         if row["kind"] == "exercise":
             exercise.validate({k: sets.get(col, row[col]) for k, col in
                                (("activity", "activity"), ("minutes", "minutes"), ("intensity", "intensity"), ("ts", "ts"))},
@@ -328,6 +348,78 @@ def update_event(eid, body):
         row = conn.execute("SELECT * FROM events WHERE id = ?", (eid,)).fetchone()
     bump_events()
     return event_json(row)
+
+
+# --- calories, protein and fat -------------------------------------------------
+
+NUTRITION_BATCH = 20      # meals per question to the AI
+nutrition_wanted = threading.Event()   # a meal was logged without them
+
+
+def fill_nutrition():
+    """Asks the AI for the calories, protein and fat of the latest meals from the last 30 days that were logged
+    without them (by an older app, or typed in without an estimate). Returns how many it looked at.
+
+    nutrition_source says where a meal's came from: "logged" with it, "ai" for the ones filled in here,
+    "none" when the AI couldn't tell, or NULL when it hasn't been asked. Nothing else about the meal changes.
+    """
+    if not ai.available():
+        return 0
+    with db() as conn:
+        rows = conn.execute("""SELECT * FROM events WHERE kind = 'meal' AND ts >= ? AND nutrition_source IS NULL
+                               AND (note IS NOT NULL OR estimate IS NOT NULL) ORDER BY ts DESC LIMIT ?""",
+                            (int(time.time()) - 30 * 86400, NUTRITION_BATCH)).fetchall()
+    if not rows:
+        return 0
+    meals = []
+    for r in rows:
+        est = json.loads(r["estimate"]) if r["estimate"] else {}
+        meals.append({"id": r["id"], "note": r["note"], "dish": est.get("description"), "carbs": r["carbs"],
+                      "items": [{"name": i.get("name"), "carbs": i.get("carbs")} for i in est.get("items") or []]})
+    answers = {a["id"]: a for a in ai.estimate_nutrition(meals)["meals"]}
+    filled = 0
+    with db() as conn:
+        for r in rows:
+            try:
+                food = nutrition.amounts({k: answers[r["id"]][k] for k in nutrition.AMOUNTS})
+                source = "ai"
+                filled += 1
+            except (KeyError, ValueError):
+                food, source = dict.fromkeys(nutrition.AMOUNTS), "none"
+            # Not if the meal was changed while the AI was working: then it's asked again.
+            conn.execute("""UPDATE events SET calories = ?, protein = ?, fat = ?, nutrition_source = ?
+                            WHERE id = ? AND nutrition_source IS NULL AND note IS ? AND carbs IS ?""",
+                         (food["calories"], food["protein"], food["fat"], source, r["id"], r["note"], r["carbs"]))
+    log(f"calories filled in for {filled} of {len(rows)} meals")
+    return len(rows)
+
+
+def nutrition_filler():
+    while True:
+        nutrition_wanted.clear()
+        try:
+            while fill_nutrition():
+                pass
+        except Exception as e:  # tried again later
+            log(f"calorie estimate error: {e}")
+        nutrition_wanted.wait(3600)
+
+
+def get_profile():
+    with db() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = 'profile'").fetchone()
+    return json.loads(row["value"]) if row else None
+
+
+def food_goal():
+    return nutrition.goal(get_profile(), localtime.now().year)
+
+
+def save_profile(body):
+    profile = nutrition.validate_profile(body, localtime.now().year)
+    with db() as conn:
+        conn.execute("INSERT OR REPLACE INTO settings VALUES ('profile', ?)", (json.dumps(profile),))
+    return {"profile": profile, "goal": food_goal()}
 
 
 def import_exercise(body):
@@ -1002,6 +1094,7 @@ class Handler(BaseHTTPRequestHandler):
             payload["events"] = events(since)
             payload["postExercise"] = post_exercise()
             payload["correction"] = correction_status(_int(q, "high"), _int(q, "low"), _int(q, "target"))
+            payload["foodGoal"] = food_goal()
             payload["aiAvailable"] = ai.available()
             self._json(payload)
         elif path == "/stats":
@@ -1055,6 +1148,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(basal_check(int(q.get("low", TARGETS["low"]))))
         elif path == "/settings":
             self._json({"targets": TARGETS, "timezone": localtime.describe()})
+        elif path == "/profile":
+            self._json({"profile": get_profile(), "goal": food_goal()})
         elif path == "/dose":
             try:
                 self._json(dose_suggestion(float(q.get("carbs", 0)), int(q.get("target", 120)), int(q.get("low", 70)),
@@ -1079,6 +1174,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/meals/estimate":
                 b = self._body()
                 self._json(ai.estimate_meal(b.get("photo"), b.get("mediaType") or "image/jpeg", b.get("text")))
+            elif path == "/profile":
+                self._json(save_profile(self._body()))
             elif path == "/dose/history":
                 self._json(dose_from_history(self._body()))
             elif path == "/summary/generate":
@@ -1146,6 +1243,7 @@ def main():
     client = LibreLinkUp(cfg["email"], cfg["password"], cfg.get("baseUrl"), cfg.get("version", "4.16.0"))
     threading.Thread(target=poll_loop, args=(client,), daemon=True).start()
     threading.Thread(target=summary_scheduler, daemon=True).start()
+    threading.Thread(target=nutrition_filler, daemon=True).start()
     allowed_hosts.update(h.lower() for h in cfg.get("hosts", []))
     host = "0.0.0.0" if cfg.get("lan") else "127.0.0.1"
     log(f"serving on http://{host}:{PORT}/")

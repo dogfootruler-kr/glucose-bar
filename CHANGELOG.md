@@ -3,6 +3,11 @@
 Each release needs a section here, headed `## vX.Y.Z`, before its tag is pushed: the release
 workflow publishes that section as the release notes and stops if it's missing.
 
+## v1.9.0 — 2027-01-01
+- Food today: the calories, protein, fat and carbs you've eaten, next to the recommended amounts for you, in the Android and Mac apps, on the web page and in the Windows tray's menu. Fill in your profile once, in the app's settings or on the web page, or type your own calorie goal. It's a general estimate, not medical advice, and doesn't change insulin suggestions (see Calories and nutrition in the README)
+- Meal estimates also give calories, protein and fat, which you can correct by hand. The journal shows them for each meal and adds up each day's calories
+- Meals from the last 30 days get their calories, protein and fat filled in by the AI once the server is updated; nothing else about them changes
+
 ## v1.8.0 — 2026-12-30
 - Android: a notification offers to log your workout after a visit to a Butfit gym, as Butfit doesn't share those with Health Connect. It's the time between opening Butfit when you arrive and when you leave; log it with one tap, or tap the notification to change it first. Turn it on in the settings, under Exercise
 

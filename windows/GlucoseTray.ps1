@@ -23,7 +23,7 @@ if (Test-Path $ConfigPath) {
 }
 $Server = $Config.server.TrimEnd('/')
 
-$State = @{ reading = $null; post = $null; slope = $null; correction = $null; error = $null; lastAlert = @{}; snoozeUntil = [DateTime]::MinValue; iconHandle = [IntPtr]::Zero; iconShown = $null }
+$State = @{ reading = $null; goal = $null; offline = $false; post = $null; slope = $null; correction = $null; error = $null; lastAlert = @{}; snoozeUntil = [DateTime]::MinValue; iconHandle = [IntPtr]::Zero; iconShown = $null }
 
 function Format-Glucose([int]$mgdl) {
     if ($Config.mmol) { return ($mgdl / 18.0182).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) }
@@ -77,11 +77,14 @@ function Update-Glucose {
         $resp = Invoke-RestMethod -Uri "$Server/glucose?hours=1" -TimeoutSec 10
         $State.reading = $resp.reading
         $State.post = $resp.postExercise
+        $State.goal = $resp.foodGoal
         $State.correction = $resp.correction
         $State.slope = if ($resp.forecast) { $resp.forecast.slope } else { $null }
         $State.error = $resp.error
+        $State.offline = $false
     } catch {
         $State.error = "Can't reach $Server"
+        $State.offline = $true
     }
 
     $r = $State.reading
@@ -145,6 +148,33 @@ function Update-Basal {
     }
 }
 
+# What was eaten today, next to the recommended amounts, as lines in the menu. Fetched when the menu opens.
+function Update-Food {
+    try {
+        if ($State.offline) { throw 'offline' }  # don't hold up the menu
+        $midnight = (Get-Date).Date
+        $hours = [Math]::Ceiling(((Get-Date) - $midnight).TotalHours) + 1
+        # Assigned first: Windows PowerShell passes a whole JSON list on as one object.
+        $events = Invoke-RestMethod -Uri "$Server/events?hours=$hours" -TimeoutSec 3
+        $meals = @($events | Where-Object { $_.kind -eq 'meal' -and (Get-Time $_.timestamp).ToLocalTime().Date -eq $midnight })
+    } catch {
+        $FoodItem.Text = "Food today: can't reach the server"
+        $MacroItem.Visible = $false
+        return
+    }
+    $sum = @{}
+    foreach ($key in 'calories', 'protein', 'fat', 'carbs') {
+        $total = 0.0
+        foreach ($m in $meals) { if ($null -ne $m.$key) { $total += [double]$m.$key } }
+        $sum[$key] = '{0:N0}' -f $total
+        if ($State.goal) { $sum[$key] += ' / {0:N0}' -f [double]$State.goal.$key }
+    }
+    $missing = @($meals | Where-Object { $null -eq $_.calories }).Count
+    $FoodItem.Text = "Food today: $($sum.calories) kcal" + $(if ($missing) { " ($missing without calories)" } else { '' })
+    $MacroItem.Text = "Protein $($sum.protein) g, fat $($sum.fat) g, carbs $($sum.carbs) g"
+    $MacroItem.Visible = $true
+}
+
 function Update-Self([switch]$Manual) {
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -171,6 +201,11 @@ $Tray = New-Object System.Windows.Forms.NotifyIcon
 $Tray.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
+$FoodItem = $menu.Items.Add('Food today')
+$MacroItem = $menu.Items.Add('Protein, fat, carbs')
+foreach ($item in $FoodItem, $MacroItem) { $item.Enabled = $false }
+$menu.Items.Add('-') | Out-Null
+$menu.add_Opening({ Update-Food })
 $menu.Items.Add('Open web page', $null, { Start-Process "$Server/" }) | Out-Null
 $menu.Items.Add('Refresh now', $null, { Update-Glucose }) | Out-Null
 $menu.Items.Add('Snooze alerts 30 min', $null, { $State.snoozeUntil = (Get-Date).AddMinutes(30) }) | Out-Null

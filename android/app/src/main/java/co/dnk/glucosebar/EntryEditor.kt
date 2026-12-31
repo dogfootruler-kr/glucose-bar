@@ -161,6 +161,10 @@ fun saveProblem(e: IOException): String {
     return if (neverSent) "Not saved: ${e.message}" else "The server didn't answer, so this may have been saved. Check the journal before trying again."
 }
 
+private fun Double?.asText() = this?.let { formatUnits(it) }.orEmpty()
+private const val MAX_CALORIES = 10_000.0
+private const val MAX_GRAMS = 1000.0
+
 private val EstimateSaver = Saver<MealEstimate?, String>(
     save = { it?.let { e -> Store.json.encodeToString(MealEstimate.serializer(), e) } },
     restore = { Store.json.decodeFromString(MealEstimate.serializer(), it) },
@@ -184,7 +188,10 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?, workoutStart: Instant? 
     var photoSaved by rememberSaveable { mutableStateOf(false) }
     val photoFile = remember { File(context.cacheDir, "photos/draft.jpg").apply { parentFile?.mkdirs() } }
     var keepsPhoto by rememberSaveable { mutableStateOf(existing?.photo != null) }
-    var carbs by rememberSaveable { mutableStateOf(existing?.carbs?.let { formatUnits(it) }.orEmpty()) }
+    var carbs by rememberSaveable { mutableStateOf(existing?.carbs.asText()) }
+    var calories by rememberSaveable { mutableStateOf(existing?.calories.asText()) }
+    var protein by rememberSaveable { mutableStateOf(existing?.protein.asText()) }
+    var fat by rememberSaveable { mutableStateOf(existing?.fat.asText()) }
     var estimate by rememberSaveable(stateSaver = EstimateSaver) { mutableStateOf(existing?.estimate) }
     var estimating by remember { mutableStateOf(false) }
     // insulin
@@ -215,6 +222,15 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?, workoutStart: Instant? 
     val isExercise = kind == "exercise"
     val startsNow = isExercise && existing == null && plan == "now"
     val carbsValue = carbs.replace(',', '.').toDoubleOrNull()
+    val caloriesValue = parseAmount(calories, MAX_CALORIES)
+    val proteinValue = parseAmount(protein, MAX_GRAMS)
+    val fatValue = parseAmount(fat, MAX_GRAMS)
+    /** Which of these were typed or changed: the server fills in the ones it isn't told. */
+    val foodChanged = buildSet {
+        if (calories != existing?.calories.asText()) add("calories")
+        if (protein != existing?.protein.asText()) add("protein")
+        if (fat != existing?.fat.asText()) add("fat")
+    }
     // Exercise can be planned a few hours ahead; meals and insulin up to an hour.
     val latest = Instant.now().plusSeconds(if (isExercise) 6 * 3600L else 3600L)
     // Suggestions are for eating now, so they're hidden when logging something from earlier.
@@ -225,6 +241,8 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?, workoutStart: Instant? 
         "meal" -> when {
             carbsValue == null && note.isBlank() && photo == null && !keepsPhoto -> "Add a description, carbs or a photo."
             carbsValue == null && carbs.isNotBlank() -> "Carbs should be a number."
+            caloriesValue == null && calories.isNotBlank() -> "Calories should be a number up to ${MAX_CALORIES.toInt()}."
+            proteinValue == null && protein.isNotBlank() || fatValue == null && fat.isNotBlank() -> "Protein and fat should be numbers up to ${MAX_GRAMS.toInt()}."
             logsDose && doseUnits <= 0 -> "Set the insulin units, or turn off “Also log rapid insulin”."
             else -> null
         }
@@ -233,7 +251,7 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?, workoutStart: Instant? 
     }
     val canSave = !saving && missing == null
     val changed = timeChanged || photo != null || note.trim() != existing?.note.orEmpty() || estimate != existing?.estimate ||
-        carbs != existing?.carbs?.let { formatUnits(it) }.orEmpty() || keepsPhoto != (existing?.photo != null) ||
+        carbs != existing?.carbs.asText() || foodChanged.isNotEmpty() || keepsPhoto != (existing?.photo != null) ||
         (unitsEdited && units != (existing?.units ?: 1.0)) || insulinType != (existing?.insulinType ?: "rapid") || logDose ||
         activity != (existing?.exerciseActivity ?: Activity.Walk) || minutes != (existing?.minutes ?: 30.0) ||
         intensity != (existing?.intensity ?: "moderate")
@@ -318,7 +336,16 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?, workoutStart: Instant? 
                 if (existing != null) {
                     Store.updateEvent(existing.id, when (kind) {
                         "meal" -> body.copy(
-                            carbs = carbsValue, clearCarbs = carbsValue == null,
+                            carbs = carbsValue,
+                            calories = caloriesValue.takeIf { "calories" in foodChanged },
+                            protein = proteinValue.takeIf { "protein" in foodChanged },
+                            fat = fatValue.takeIf { "fat" in foodChanged },
+                            cleared = buildSet {
+                                if (carbsValue == null) add("carbs")
+                                if ("calories" in foodChanged && caloriesValue == null) add("calories")
+                                if ("protein" in foodChanged && proteinValue == null) add("protein")
+                                if ("fat" in foodChanged && fatValue == null) add("fat")
+                            },
                             estimate = estimate.takeIf { it != existing.estimate },
                             photo = photo?.jpeg, mediaType = photo?.let { "image/jpeg" },
                             removePhoto = if (photo == null && existing.photo != null && !keepsPhoto) true else null,
@@ -329,6 +356,7 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?, workoutStart: Instant? 
                 } else {
                     Store.addEvent(when (kind) {
                         "meal" -> body.copy(kind = kind, carbs = carbsValue, estimate = estimate,
+                            calories = caloriesValue, protein = proteinValue, fat = fatValue,
                             photo = photo?.jpeg, mediaType = photo?.let { "image/jpeg" })
                         "exercise" -> body.copy(kind = kind, activity = activity.raw, minutes = minutes, intensity = intensity,
                             timestamp = if (startsNow) Instant.now() else time, started = true.takeIf { startsNow })
@@ -383,7 +411,10 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?, workoutStart: Instant? 
                     if (existing == null && data.previousMeals.isNotEmpty()) {
                         PreviousMeals(data.previousMeals) { meal ->
                             note = meal.note.orEmpty()
-                            carbs = meal.carbs?.let { formatUnits(it) }.orEmpty()
+                            carbs = meal.carbs.asText()
+                            calories = meal.calories.asText()
+                            protein = meal.protein.asText()
+                            fat = meal.fat.asText()
                             estimate = meal.estimate
                             take(null)
                             error = null
@@ -405,6 +436,11 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?, workoutStart: Instant? 
                     OutlinedTextField(carbs, { carbs = it }, Modifier.fillMaxWidth(), label = { Text("Carbs") },
                         suffix = { Text("g") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NumberField("Calories", "kcal", calories, Modifier.weight(1.3f)) { calories = it }
+                        NumberField("Protein", "g", protein, Modifier.weight(1f)) { protein = it }
+                        NumberField("Fat", "g", fat, Modifier.weight(1f)) { fat = it }
+                    }
                     EstimateSection(data.aiAvailable, estimating, estimate, enabled = photo != null || note.isNotBlank()) {
                         estimating = true
                         error = null
@@ -413,6 +449,9 @@ private fun EntryForm(nav: Nav, existing: GlucoseEvent?, workoutStart: Instant? 
                                 val result = Store.estimateMeal(photo?.jpeg, note.ifBlank { null })
                                 estimate = result
                                 carbs = "${result.carbs.roundToInt()}"
+                                calories = result.calories?.roundToInt()?.toString().orEmpty()
+                                protein = result.protein?.roundToInt()?.toString().orEmpty()
+                                fat = result.fat?.roundToInt()?.toString().orEmpty()
                                 if (note.isBlank()) note = result.description
                             } catch (e: IOException) {
                                 error = e.message
@@ -730,11 +769,11 @@ private fun EstimateSection(aiAvailable: Boolean, estimating: Boolean, estimate:
             if (estimating) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             else Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Estimate carbs")
+            Text("Estimate carbs and calories")
         }
         estimate?.let { e ->
             e.items.forEach { item ->
-                Row { Text(item.name, Modifier.weight(1f)); Text("${item.carbs.toInt()} g") }
+                Row { Text(item.name, Modifier.weight(1f)); Text(item.amounts) }
             }
             Row { Text("Confidence", Modifier.weight(1f)); Text(e.confidence.capitalizedFirst()) }
         }

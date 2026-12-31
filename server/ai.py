@@ -221,6 +221,8 @@ def _openai(system, content, schema, effort):
     return _parse_json(text) if schema else text.strip()
 
 
+NUTRITION = {"calories": {"type": "number"}, "protein": {"type": "number"}, "fat": {"type": "number"}}
+
 MEAL_SCHEMA = {
     "type": "object",
     "properties": {
@@ -229,16 +231,17 @@ MEAL_SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"name": {"type": "string"}, "carbs": {"type": "number"}},
-                "required": ["name", "carbs"],
+                "properties": {"name": {"type": "string"}, "carbs": {"type": "number"}, **NUTRITION},
+                "required": ["name", "carbs", *NUTRITION],
                 "additionalProperties": False,
             },
         },
         "carbs": {"type": "number"},
+        **NUTRITION,
         "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
         "note": {"type": ["string", "null"]},
     },
-    "required": ["description", "items", "carbs", "confidence", "note"],
+    "required": ["description", "items", "carbs", *NUTRITION, "confidence", "note"],
     "additionalProperties": False,
 }
 
@@ -246,6 +249,7 @@ MEAL_SCHEMA = {
 MEAL_PROMPT = """Estimate the carbohydrates in this meal for someone with diabetes who logs meals to understand their glucose response.
 
 List the main items you can identify with an estimated carb amount in grams for the portion shown, and the total.
+For each item and the total, also give the calories (kcal), protein and fat (grams) of the same portion.
 Use the description from the person if given; it overrides what the photo suggests.
 "description" is a short dish name (2-5 words) in English, e.g. "Bibimbap with fried egg".
 Set confidence to low when the portion size or ingredients are hard to judge.
@@ -258,6 +262,36 @@ def estimate_meal(photo_b64=None, media_type="image/jpeg", text=None):
         content.append({"type": "image", "mediaType": media_type, "data": photo_b64})
     content.append({"type": "text", "text": MEAL_PROMPT + (f"\n\nThe person's description: {text}" if text else "")})
     return complete("You estimate meal carbohydrates from photos and descriptions.", content, MEAL_SCHEMA)
+
+
+NUTRITION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "meals": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}, **NUTRITION},
+                "required": ["id", *NUTRITION],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["meals"],
+    "additionalProperties": False,
+}
+
+NUTRITION_PROMPT = """Estimate the total calories (kcal), protein and fat (grams) of each of these logged meals.
+
+"note" is what the person wrote; "dish" and "items" (with grams of carbs) are from an earlier estimate of the meal.
+"carbs" is the grams of carbs they logged: assume a portion that fits it. The note counts most if they disagree.
+Answer once for every id. Leave a meal out only if there's no telling what was eaten."""
+
+
+def estimate_nutrition(meals):
+    """{"meals": [{"id", "calories", "protein", "fat"}]} for meals already in the log."""
+    content = [{"type": "text", "text": NUTRITION_PROMPT + "\n\nMeals:\n" + json.dumps(meals, ensure_ascii=False)}]
+    return complete("You estimate the calories, protein and fat of meals from descriptions.", content, NUTRITION_SCHEMA, effort="low")
 
 
 DOSE_SCHEMA = {

@@ -177,6 +177,8 @@ private struct DayHeader: View {
         let exercise = entries.filter { $0.isExercise && !$0.isPlanned }.compactMap(\.minutes).reduce(0, +)
         let planned = entries.filter(\.isPlanned).compactMap(\.minutes).reduce(0, +)
         var parts: [String] = []
+        let calories = FoodTotal(entries).calories
+        if calories > 0 { parts.append("\(formatAmount(calories)) kcal") }
         if carbs > 0 { parts.append("\(Int(carbs)) g carbs") }
         if rapid > 0 { parts.append("\(formatUnits(rapid)) u rapid") }
         if long > 0 { parts.append("\(formatUnits(long)) u long") }
@@ -225,6 +227,7 @@ struct EntryRow: View {
         switch entry.kind {
         case "meal":
             if let c = entry.carbs { parts.append("\(Int(c)) g carbs") }
+            if let c = entry.calories { parts.append("\(formatAmount(c)) kcal") }
             if let d = meal?.dose, d.units > 0 { parts.append("\(formatUnits(d.units)) u") }
             if meal?.exercise != nil { parts.append("with exercise") }
         case "exercise":
@@ -302,6 +305,7 @@ struct EntryDetail: View {
                 if entry.isMeal {
                     responseChart
                     if let meal { mealFacts(meal) }
+                    if entry.calories != nil || entry.protein != nil || entry.fat != nil { nutritionBox }
                     if let estimate = entry.estimate { estimateBox(estimate) }
                 } else if entry.isExercise {
                     if !entry.isPlanned { responseChart }
@@ -490,10 +494,22 @@ struct EntryDetail: View {
         }
     }
 
+    private var nutritionBox: some View {
+        GroupBox("Nutrition") {
+            VStack(alignment: .leading, spacing: 4) {
+                if let c = entry.calories { fact("Calories", "\(formatAmount(c)) kcal") }
+                if let p = entry.protein { fact("Protein", "\(formatAmount(p)) g") }
+                if let f = entry.fat { fact("Fat", "\(formatAmount(f)) g") }
+                if let c = entry.carbs { fact("Carbs", "\(formatAmount(c)) g") }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     private func estimateBox(_ estimate: MealEstimate) -> some View {
         GroupBox("AI estimate") {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(estimate.items, id: \.name) { fact($0.name, "\(Int($0.carbs)) g") }
+                ForEach(estimate.items, id: \.name) { fact($0.name, $0.amounts) }
                 if let note = estimate.note { Text(note).font(.caption).foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -16,6 +16,9 @@ struct EntryEditor: View {
     @State private var photo: NSImage?
     @State private var keepsPhoto: Bool
     @State private var carbs: Double?
+    @State private var calories: Double?
+    @State private var protein: Double?
+    @State private var fat: Double?
     @State private var estimate: MealEstimate?
     @State private var estimating = false
     // insulin
@@ -51,6 +54,9 @@ struct EntryEditor: View {
         _note = State(initialValue: existing?.note ?? "")
         _keepsPhoto = State(initialValue: existing?.photo != nil)
         _carbs = State(initialValue: existing?.carbs)
+        _calories = State(initialValue: existing?.calories)
+        _protein = State(initialValue: existing?.protein)
+        _fat = State(initialValue: existing?.fat)
         _estimate = State(initialValue: existing?.estimate)
         _units = State(initialValue: existing?.units ?? 1)
         _unitsEdited = State(initialValue: existing != nil)
@@ -185,15 +191,10 @@ struct EntryEditor: View {
             if existing == nil, !store.previousMeals.isEmpty { previousMealPicker }
             PhotoWell(image: $photo, existing: keepsPhoto ? existing?.photo : nil) { keepsPhoto = false }
             TextField("Description", text: $note, prompt: Text("e.g. Kimchi jjigae with rice"))
-            LabeledContent("Carbs") {
-                HStack(spacing: 4) {
-                    TextField("Carbs", value: $carbs, format: .number, prompt: Text("0"))
-                        .labelsHidden()
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 64)
-                    Text("g").foregroundStyle(.secondary)
-                }
-            }
+            amount("Carbs", $carbs, "g")
+            amount("Calories", $calories, "kcal")
+            amount("Protein", $protein, "g")
+            amount("Fat", $fat, "g")
         } header: {
             Text("Meal")
         }
@@ -203,7 +204,7 @@ struct EntryEditor: View {
                 Task { await runEstimate() }
             } label: {
                 HStack {
-                    Label("Estimate Carbs", systemImage: "sparkles")
+                    Label("Estimate Carbs and Calories", systemImage: "sparkles")
                     if estimating {
                         Spacer()
                         ProgressView().controlSize(.small)
@@ -213,7 +214,7 @@ struct EntryEditor: View {
             .disabled(estimating || !store.aiAvailable || (photo == nil && note.isEmpty))
             if let estimate {
                 ForEach(estimate.items, id: \.name) { item in
-                    LabeledContent(item.name, value: "\(Int(item.carbs)) g")
+                    LabeledContent(item.name, value: item.amounts)
                 }
                 LabeledContent("Confidence", value: estimate.confidence.capitalized)
             }
@@ -224,6 +225,18 @@ struct EntryEditor: View {
                 Text(note)
             } else {
                 Text("Uses the photo and description.")
+            }
+        }
+    }
+
+    private func amount(_ label: String, _ value: Binding<Double?>, _ unit: String) -> some View {
+        LabeledContent(label) {
+            HStack(spacing: 4) {
+                TextField(label, value: value, format: .number, prompt: Text("0"))
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 64)
+                Text(unit).foregroundStyle(.secondary).frame(width: 28, alignment: .leading)
             }
         }
     }
@@ -466,6 +479,9 @@ struct EntryEditor: View {
     private func usePrevious(_ meal: GlucoseEvent) {
         note = meal.note ?? ""
         carbs = meal.carbs
+        calories = meal.calories
+        protein = meal.protein
+        fat = meal.fat
         estimate = meal.estimate
         photo = nil
         error = nil
@@ -484,6 +500,9 @@ struct EntryEditor: View {
             let result = try await store.estimateMeal(photoJPEG: await photoJPEG(), text: note.isEmpty ? nil : note)
             estimate = result
             carbs = result.carbs.rounded()
+            calories = result.calories?.rounded()
+            protein = result.protein?.rounded()
+            fat = result.fat?.rounded()
             if note.isEmpty { note = result.description }
         } catch {
             self.error = error.localizedDescription
@@ -519,6 +538,9 @@ struct EntryEditor: View {
         switch kind {
         case "meal":
             event.carbs = carbs
+            event.calories = calories
+            event.protein = protein
+            event.fat = fat
             event.estimate = estimate
             if let data = jpeg {
                 event.photo = data.base64EncodedString()
@@ -552,7 +574,11 @@ struct EntryEditor: View {
         var c = GlucoseStore.EventChange(timestamp: time, note: note)
         switch kind {
         case "meal":
-            if let carbs { c.carbs = carbs } else { c.clearCarbs = true }
+            if let carbs { c.carbs = carbs } else { c.cleared.insert(.carbs) }
+            // Only the ones that changed: the server keeps track of which it filled in itself.
+            if calories != existing.calories { if let calories { c.calories = calories } else { c.cleared.insert(.calories) } }
+            if protein != existing.protein { if let protein { c.protein = protein } else { c.cleared.insert(.protein) } }
+            if fat != existing.fat { if let fat { c.fat = fat } else { c.cleared.insert(.fat) } }
             if estimate != existing.estimate { c.estimate = estimate }
             if let data = jpeg {
                 c.photo = data.base64EncodedString()
@@ -578,7 +604,7 @@ struct EntryEditor: View {
     }
 
     private func reset() {
-        note = ""; photo = nil; carbs = nil; estimate = nil; units = 1; unitsEdited = false; insulinType = "rapid"; time = Date(); timeEdited = false
+        note = ""; photo = nil; carbs = nil; calories = nil; protein = nil; fat = nil; estimate = nil; units = 1; unitsEdited = false; insulinType = "rapid"; time = Date(); timeEdited = false
         activity = "walk"; minutes = 30; intensity = "moderate"; plan = "now"
         suggestion = nil; suggestionCarbs = nil; logDose = false; doseUnits = 0; doseEdited = false; checkingHistory = false; historyError = nil
     }

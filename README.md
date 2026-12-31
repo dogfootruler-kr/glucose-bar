@@ -29,6 +29,7 @@ The server is a Python script (standard library only for glucose) and runs on an
 - Journal: every entry by day, editable and deletable (here and on the web page), with each meal's glucose curve and each exercise session's response, including lows in the 12 hours after
 - Exercise model: how much each kind of session lowers glucose, learned from your finished sessions (the drop beyond what logged carbs and insulin explain), plus insulin working harder for up to a day afterwards. Meal scores, dose verdicts and the learned ratios allow for it; after moderate or hard exercise, heading-low alerts come earlier for a few hours (also in the Windows tray)
 - Meal impact: a 0-100 food score from the first 90 minutes after eating, plus whether the rapid insulin around it was about right, too little or too much (judged from where glucose ended up, later correction doses and lows)
+- Food today: calories, protein, fat and carbs eaten, next to the recommended amounts for you. See [Calories and nutrition](#calories-and-nutrition)
 - Before exercise: where glucose is heading if you do it (from the trend, carbs still digesting, insulin still active and what such sessions usually take off), and fast carbs to consider first when that's too low. See Exercise
 - Workouts from other apps: on Android 14 or later, sessions your gym's app or watch saves in Health Connect are logged by themselves
 - Dose suggestion when logging a meal: carb ratio (by time of day) and correction factor learned from your logged meals, starting from the 500/1800 rules for your daily dose, minus insulin still active, and less for exercise in progress, planned within 2 hours or done recently. When the meal has a description or photo estimate, Claude then compares it with the same food in your last 90 days of meals, however you worded it, and adjusts the carb part of the dose for how those went (by at most half of it, and never more than 2 u up). Capped per dose, and no insulin when you're low or heading low (see [Dose safety limits](#dose-safety-limits)). An estimate, not medical advice
@@ -162,6 +163,17 @@ The defaults, changed under `"exercise"` in `config.json`:
 ```json
 "exercise": {"maxHeartRate": 185, "keepAbove": 90, "maxCarbs": 30}
 ```
+
+## Calories and nutrition
+The meal estimate also gives calories, protein and fat, which you can correct by hand like the carbs. The apps and the web page add up the day, and the Windows tray shows it at the top of its menu.
+
+The recommended amounts come from a profile you fill in once, in the Android or Mac app's settings or under *Food today* on the web page. It's kept in the server's database, so every app shows the same numbers:
+- **Calories**: resting energy from the Mifflin-St Jeor equation, times your usual activity level, less 15% to lose weight or 10% more to gain it. The result is never below 1,200 kcal (women) or 1,500 kcal (men). The activity level includes your workouts, so exercise you log isn't added on top. You can type your own number instead.
+- **Protein**: 1.2 g per kg of body weight (1.6 g to lose or gain weight), kept between 12% and 25% of the calories. **Fat** is 30% of the calories, and **carbs** are the rest.
+
+These are general rules for adults, not medical advice. If your care team gave you a goal, or you're pregnant or have kidney disease, use theirs. None of this changes the insulin suggestions.
+
+Meals from the last 30 days that have a description but no calories (logged before v1.9, by an older app, or without an estimate) are filled in by the AI on the server, 20 at a time. Only their calories, protein and fat are added. Until then, the apps say how many of today's meals are missing from the total.
 
 ## Insulin type and slow meals
 The insulin still active is worked out from a curve that peaks 75 minutes after a dose and lasts 6 hours (NovoRapid, Humalog, Apidra). Fiasp and Lyumjev act sooner: set `"insulin": {"rapid": "fiasp"}` in `config.json` (or `"lyumjev"`) for a peak at 55 minutes. You can also give `"peak"` and `"dia"` (duration) in minutes, for example `{"peak": 65, "dia": 300}`.
